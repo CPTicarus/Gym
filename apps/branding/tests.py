@@ -1,4 +1,5 @@
-from datetime import timedelta
+import json
+from datetime import date, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -6,12 +7,19 @@ from unittest.mock import patch
 from urllib.parse import urlencode
 
 from django.contrib.auth import get_user_model
+from django.core.cache import cache
 from django.test import SimpleTestCase, override_settings
 from django.utils import timezone
 from rest_framework.test import APITestCase
 
+from apps.accounts.models import BodyMeasurement, HealthCondition, User
+from apps.diet.models import AllowedFood, DietAssignment, DietDay, DietItem, DietPlan, Food, Meal
+from apps.moves.models import Move
+from apps.plan_provider_http import PlanSuggestionError
+from apps.workouts.models import WorkoutAssignment, WorkoutDay, WorkoutDayExercise, WorkoutPlan
+
 from . import system_resources
-from .models import BackupDownloadTicket, GymBranding
+from .models import BackupDownloadTicket, GymBranding, PlanSuggestionSettings
 
 
 class BrandingTests(APITestCase):
@@ -99,6 +107,397 @@ class BrandingTests(APITestCase):
                 response = self.client.patch(self.url, {"name": "Demo", **invalid}, format="json")
                 self.assertEqual(response.status_code, 400)
         self.assertFalse(GymBranding.objects.exists())
+
+
+class PlanSuggestionTests(APITestCase):
+    settings_url = "/api/config/plan-suggestions/"
+    suggestion_url = "/api/plan-suggestions/"
+    api_key = "sk-test-gym-draft-credentials"
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.move = Move.objects.create(name="Treadmill walk", difficulty=Move.Difficulty.BEGINNER)
+        cls.food = Food.objects.create(name="Cooked lentils", unit=Food.Unit.GRAM)
+        cls.admin = User.objects.create(
+            username="admin", national_id="0000000001", role=User.Role.ADMIN,
+        )
+        cls.trainer = User.objects.create(
+            username="trainer", national_id="0000000002", role=User.Role.TRAINER,
+        )
+        cls.accountant = User.objects.create(
+            username="accountant", national_id="0000000003", role=User.Role.ACCOUNTING,
+        )
+        cls.member = User.objects.create(
+            username="member", national_id="0000000004", email="member@example.com",
+            phone_number="09120000000", first_name="Private", last_name="Name",
+            role=User.Role.MEMBER, trainer=cls.trainer, height_cm=170,
+            date_of_birth=date(1995, 1, 1),
+        )
+        cls.other_member = User.objects.create(
+            username="unassigned", national_id="0000000005", role=User.Role.MEMBER,
+        )
+        cls.inactive_trainer = User.objects.create(
+            username="inactive_trainer", national_id="0000000006",
+            role=User.Role.TRAINER, is_active=False,
+        )
+
+    def setUp(self):
+        cache.clear()
+
+    def configure(self, api_key, provider=None):
+        self.client.force_authenticate(self.admin)
+        patch_data = {"api_key": api_key}
+        if provider is not None:
+            patch_data["provider"] = provider
+        response = self.client.patch(self.settings_url, patch_data, format="json")
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data, {"configured": True, "provider": provider or "openai"})
+
+    def request_suggestion(self, member=None, plan_type="workout", **options):
+        return self.client.post(
+            self.suggestion_url,
+            {"member_id": (member or self.member).pk, "plan_type": plan_type, **options},
+            format="json",
+        )
+
+    def workout_draft(self):
+        exercise = {"move": self.move.pk, "sets": 1, "reps": None, "duration_seconds": 180}
+        return {
+            "name": "Suggested workout", "goal": "", "description": "Review this draft.",
+            "warmup_exercises": [exercise],
+            "days": [{"name": "Day one", "exercises": [{**exercise, "rest_seconds": 90}]}],
+            "daily_exercises": [],
+        }
+
+    def allowed_foods_draft(self):
+        return {
+            "name": "Suggested diet", "goal": "", "description": "Review this draft.",
+            "allowed_foods": [{"food": self.food.pk, "amount": None, "unit": Food.Unit.GRAM}],
+        }
+
+    @patch("apps.branding.plan_suggestions.suggest_plan")
+    def test_api_key_is_write_only_and_can_be_replaced_and_removed(self, suggest_plan):
+        suggest_plan.return_value = self.workout_draft()
+        self.client.force_authenticate(self.admin)
+        self.assertEqual(self.client.get(self.settings_url).data, {"configured": False, "provider": "openai"})
+
+        self.configure(self.api_key)
+        initial_ciphertext = PlanSuggestionSettings.objects.get().encrypted_api_key
+        self.assertTrue(initial_ciphertext)
+        self.assertNotEqual(initial_ciphertext, self.api_key)
+        self.assertEqual(self.client.get(self.settings_url).data, {"configured": True, "provider": "openai"})
+        self.assertNotContains(self.client.get("/api/config/"), self.api_key)
+
+        replacement = "sk-test-replacement-key"
+        self.configure(replacement)
+        saved = PlanSuggestionSettings.objects.get().encrypted_api_key
+        self.assertTrue(saved)
+        self.assertNotEqual(saved, initial_ciphertext)
+        self.assertNotEqual(saved, replacement)
+
+        self.client.force_authenticate(self.trainer)
+        self.assertEqual(self.client.get(self.suggestion_url).data, {"configured": True, "provider": "openai"})
+        self.assertEqual(self.request_suggestion().status_code, 200)
+        self.assertEqual(suggest_plan.call_args.kwargs["api_key"], replacement)
+
+        self.client.force_authenticate(self.admin)
+        self.assertEqual(self.client.delete(self.settings_url).data, {"configured": False, "provider": "openai"})
+        self.assertEqual(self.client.get(self.settings_url).data, {"configured": False, "provider": "openai"})
+
+        self.client.force_authenticate(self.trainer)
+        self.assertEqual(self.client.get(self.suggestion_url).data, {"configured": False, "provider": "openai"})
+        disabled = self.request_suggestion()
+        self.assertEqual(disabled.status_code, 409)
+        self.assertEqual(disabled.data["code"], "suggestions_disabled")
+        suggest_plan.assert_called_once()
+
+    def test_blank_or_malformed_key_does_not_change_the_saved_credential(self):
+        self.configure(self.api_key)
+        initial_ciphertext = PlanSuggestionSettings.objects.get().encrypted_api_key
+        for api_key in ("", "sk- test-key", "sk-test-key\nother"):
+            with self.subTest(api_key=api_key):
+                response = self.client.patch(self.settings_url, {"api_key": api_key}, format="json")
+                self.assertEqual(response.status_code, 400)
+        self.assertEqual(PlanSuggestionSettings.objects.get().encrypted_api_key, initial_ciphertext)
+
+    @patch("apps.plan_suggestions.post_json")
+    @patch("apps.anthropic_plan_provider.post_json")
+    @patch("apps.gemini_plan_provider.post_json")
+    def test_selected_provider_gets_only_its_credential_and_the_same_draft_context(self, gemini, anthropic, openai):
+        draft = json.dumps(self.workout_draft())
+        openai.return_value = {
+            "status": "completed",
+            "output": [{"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": draft}]}],
+        }
+        anthropic.return_value = {"stop_reason": "end_turn", "content": [{"type": "text", "text": draft}]}
+        gemini.return_value = {"candidates": [{"finishReason": "STOP", "content": {"parts": [{"text": draft}]}}]}
+        providers = (
+            ("openai", openai, "https://api.openai.com/v1/responses", "Authorization"),
+            ("anthropic", anthropic, "https://api.anthropic.com/v1/messages", "x-api-key"),
+            ("gemini", gemini, "https://generativelanguage.googleapis.com/", "x-goog-api-key"),
+        )
+        prior_keys = []
+        contexts = []
+        for provider, transport, endpoint, auth_header in providers:
+            with self.subTest(provider=provider):
+                api_key = f"test-key-{provider}"
+                self.configure(api_key, provider)
+                status_response = self.client.get(self.settings_url)
+                self.assertEqual(status_response.json(), {"configured": True, "provider": provider})
+                self.assertNotContains(status_response, api_key)
+                self.client.force_authenticate(self.trainer)
+
+                response = self.request_suggestion(expected_provider=provider)
+
+                self.assertEqual(response.status_code, 200, response.data)
+                self.assertEqual(response.data["suggestion"]["days"], self.workout_draft()["days"])
+                transport.assert_called_once()
+                url, payload, headers = transport.call_args.args
+                self.assertTrue(url.startswith(endpoint))
+                self.assertEqual(headers[auth_header], f"Bearer {api_key}" if provider == "openai" else api_key)
+                for prior_key in prior_keys:
+                    self.assertNotIn(prior_key, str(headers))
+                prior_keys.append(api_key)
+                if provider == "openai":
+                    context = payload["input"]
+                elif provider == "anthropic":
+                    context = payload["messages"][0]["content"]
+                else:
+                    context = payload["contents"][0]["parts"][0]["text"]
+                contexts.append(json.loads(context))
+                self.assertNotIn(api_key, context)
+        self.assertEqual([openai.call_count, anthropic.call_count, gemini.call_count], [1, 1, 1])
+        self.assertEqual(contexts, [contexts[0]] * 3)
+        self.assertEqual(contexts[0]["measurements"], {"height_cm": 170})
+
+    @patch("apps.branding.plan_suggestions.suggest_plan")
+    def test_switch_requires_a_key_and_stale_consent_cannot_send_member_data(self, suggest_plan):
+        self.configure(self.api_key)
+        original = PlanSuggestionSettings.objects.get()
+        for invalid in ({"provider": "gemini"}, {"provider": "custom", "api_key": "some-key"}):
+            with self.subTest(invalid=invalid):
+                response = self.client.patch(self.settings_url, invalid, format="json")
+                self.assertEqual(response.status_code, 400)
+        original.refresh_from_db(fields=["provider"])
+        self.assertEqual(original.provider, "openai")
+        self.assertEqual(PlanSuggestionSettings.objects.get().encrypted_api_key, original.encrypted_api_key)
+
+        self.configure("gemini-replacement-key", "gemini")
+        self.client.force_authenticate(self.trainer)
+        for request_args in ({"expected_provider": "openai"}, {}):
+            response = self.request_suggestion(**request_args)
+            self.assertEqual(response.status_code, 409)
+            self.assertEqual(response.data["code"], "provider_changed")
+        suggest_plan.assert_not_called()
+
+    @patch("apps.branding.plan_suggestions.suggest_plan")
+    def test_only_admins_manage_the_key_and_only_active_trainers_generate(self, suggest_plan):
+        self.configure(self.api_key)
+        for user, denied in (
+            (None, 401), (self.member, 403), (self.accountant, 403),
+            (self.trainer, 403), (self.inactive_trainer, 403),
+        ):
+            with self.subTest(settings_user=user):
+                self.client.force_authenticate(user)
+                self.assertEqual(self.client.get(self.settings_url).status_code, denied)
+                response = self.client.patch(self.settings_url, {"api_key": "sk-test-other"}, format="json")
+                self.assertEqual(response.status_code, denied)
+                self.assertEqual(self.client.delete(self.settings_url).status_code, denied)
+
+        for user, denied in (
+            (None, 401), (self.member, 403), (self.accountant, 403),
+            (self.admin, 403), (self.inactive_trainer, 403),
+        ):
+            with self.subTest(suggestion_user=user):
+                self.client.force_authenticate(user)
+                self.assertEqual(self.client.get(self.suggestion_url).status_code, denied)
+                self.assertEqual(self.request_suggestion().status_code, denied)
+        suggest_plan.assert_not_called()
+
+    @patch("apps.branding.plan_suggestions.suggest_plan")
+    def test_trainers_cannot_send_members_outside_their_scope(self, suggest_plan):
+        self.configure(self.api_key)
+        self.client.force_authenticate(self.trainer)
+        self.assertEqual(self.request_suggestion(self.other_member).status_code, 404)
+        self.assertEqual(self.request_suggestion(self.admin).status_code, 404)
+        suggest_plan.assert_not_called()
+
+    @patch("apps.branding.plan_suggestions.suggest_plan")
+    def test_trainer_cannot_override_the_member_information_sent(self, suggest_plan):
+        self.configure(self.api_key)
+        self.client.force_authenticate(self.trainer)
+        response = self.request_suggestion(measurements={"weight_kg": 100})
+        self.assertEqual(response.status_code, 400)
+        suggest_plan.assert_not_called()
+
+    @patch("apps.branding.plan_suggestions.suggest_plan")
+    def test_provider_errors_have_actionable_statuses(self, suggest_plan):
+        self.configure(self.api_key)
+        self.client.force_authenticate(self.trainer)
+        for code, expected_status in (("provider_timeout", 504), ("provider_auth", 502)):
+            with self.subTest(code=code):
+                suggest_plan.side_effect = PlanSuggestionError("Could not request a draft.", code=code)
+                response = self.request_suggestion()
+                self.assertEqual(response.status_code, expected_status)
+                self.assertEqual(response.data["code"], code)
+        self.assertFalse(WorkoutPlan.objects.exists())
+
+    @patch("apps.branding.plan_suggestions.suggest_plan")
+    def test_suggestion_uses_only_latest_measurements_and_coded_conditions(self, suggest_plan):
+        suggest_plan.return_value = self.allowed_foods_draft()
+        BodyMeasurement.objects.create(
+            user=self.member, recorded_at=date(2025, 12, 1), weight_kg=72, waist_cm=83, chest_cm=90,
+        )
+        BodyMeasurement.objects.create(
+            user=self.member, recorded_at=date(2025, 12, 2), weight_kg=71, arm_cm=30,
+        )
+        HealthCondition.objects.create(
+            user=self.member, condition=HealthCondition.Condition.KNEE_PAIN, notes="Private clinician note",
+        )
+        HealthCondition.objects.create(
+            user=self.member, condition=HealthCondition.Condition.OTHER, description="Private write-in",
+        )
+        HealthCondition.objects.create(
+            user=self.member, condition=HealthCondition.Condition.OTHER, description="Another private write-in",
+        )
+        HealthCondition.objects.create(user=self.member, condition="unknown_legacy_condition")
+        self.configure(self.api_key)
+        self.client.force_authenticate(self.trainer)
+
+        response = self.request_suggestion(plan_type="diet", diet_kind="allowed")
+
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.json(), {
+            "name": "Suggested diet", "goal": "", "description": "Review this draft.",
+            "suggestion": {"allowed_foods": self.allowed_foods_draft()["allowed_foods"]},
+            "catalog": {str(self.food.pk): {"name": self.food.name, "unit": self.food.unit}},
+        })
+        suggest_plan.assert_called_once()
+        payload = suggest_plan.call_args.kwargs
+        self.assertEqual(set(payload), {
+            "api_key", "provider", "plan_type", "measurements", "health_conditions", "recent_plans", "catalog",
+        })
+        self.assertEqual(payload["api_key"], self.api_key)
+        self.assertEqual(payload["provider"], "openai")
+        self.assertEqual(payload["plan_type"], "allowed_foods")
+        self.assertEqual(payload["measurements"], {
+            "height_cm": 170, "weight_kg": 71, "waist_cm": 83, "chest_cm": 90, "arm_cm": 30,
+        })
+        self.assertCountEqual(payload["health_conditions"], ["knee_pain", "other"])
+        self.assertEqual(payload["recent_plans"], [])
+        self.assertEqual(payload["catalog"], [{
+            "id": self.food.pk, "name": self.food.name, "alias": "", "category": "",
+            "unit": self.food.unit, "serving_size": 100,
+        }])
+        self.assertFalse(WorkoutPlan.objects.exists())
+        self.assertFalse(DietPlan.objects.exists())
+
+    @patch("apps.branding.plan_suggestions.suggest_plan")
+    def test_workout_history_is_scoped_recent_distinct_and_imports_as_workout_days(self, suggest_plan):
+        goals = (
+            WorkoutPlan.Goal.FAT_LOSS, WorkoutPlan.Goal.STRENGTH,
+            WorkoutPlan.Goal.ENDURANCE, WorkoutPlan.Goal.GENERAL_FITNESS,
+        )
+        plans = []
+        for day_count, goal in enumerate(goals, start=1):
+            plan = WorkoutPlan.objects.create(name="Private member plan", description="Private notes", goal=goal)
+            for index in range(day_count):
+                day = WorkoutDay.objects.create(plan=plan, name="Private day", order=index)
+                WorkoutDayExercise.objects.create(day=day, move=self.move, sets=2, reps=8, notes="Private cue")
+            WorkoutAssignment.objects.create(plan=plan, user=self.member)
+            plans.append(plan)
+        WorkoutAssignment.objects.create(plan=plans[1], user=self.member)
+        unrelated = WorkoutPlan.objects.create(name="Other member plan", goal=WorkoutPlan.Goal.MUSCLE_GAIN)
+        WorkoutAssignment.objects.create(plan=unrelated, user=self.other_member)
+        self.configure(self.api_key)
+        self.client.force_authenticate(self.trainer)
+        suggest_plan.return_value = self.workout_draft()
+
+        response = self.request_suggestion()
+
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(WorkoutPlan.objects.count(), 5)
+        payload = suggest_plan.call_args.kwargs
+        history = payload["recent_plans"]
+        self.assertEqual([entry["goal"] for entry in history], [goals[1], goals[3], goals[2]])
+        self.assertEqual([entry["training_day_count"] for entry in history], [2, 4, 3])
+        self.assertEqual(history[0]["days"][0]["exercises"][0]["move"], self.move.pk)
+        self.assertEqual(history[0]["days"][0]["exercises"][0]["sets"], 2)
+        self.assertNotIn("Private", str(history))
+        self.assertEqual([entry["id"] for entry in payload["catalog"]], [self.move.pk])
+
+        data = response.json()
+        workout = self.client.post("/api/workout-plans/", {
+            "name": data["name"], "goal": data["goal"], "description": data["description"],
+            "suggestion": data["suggestion"],
+        }, format="json")
+
+        self.assertEqual(workout.status_code, 201, workout.data)
+        saved = WorkoutPlan.objects.get(pk=workout.data["id"])
+        self.assertEqual(saved.warmup_exercises.get().move_id, self.move.pk)
+        self.assertEqual(saved.days.get().exercises.get().duration_seconds, 180)
+        self.assertFalse(saved.assignments.exists())
+
+    @patch("apps.branding.plan_suggestions.suggest_plan")
+    def test_weekly_diet_suggestion_uses_diet_history_and_imports_food_amounts(self, suggest_plan):
+        previous = DietPlan.objects.create(name="Member-specific title", kind=DietPlan.Kind.ALLOWED)
+        AllowedFood.objects.create(plan=previous, food=self.food, amount=150, notes="Member-specific notes")
+        DietAssignment.objects.create(plan=previous, user=self.member)
+        self.configure(self.api_key)
+        self.client.force_authenticate(self.trainer)
+        suggest_plan.return_value = {
+            "name": "Suggested diet", "goal": "general_health", "description": "Weekly plan",
+            "days": [
+                {"day_of_week": day, "meals": [{
+                    "name": "Lunch", "time": "12:30", "items": [
+                        {"food": self.food.pk, "amount": 125, "unit": self.food.unit},
+                    ],
+                }]}
+                for day in DietDay.Weekday.values
+            ],
+        }
+
+        response = self.request_suggestion(plan_type="diet")
+
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(suggest_plan.call_args.kwargs["recent_plans"], [{
+            "kind": DietPlan.Kind.ALLOWED, "goal": "", "allowed_foods": [
+                {"food": self.food.pk, "unit": self.food.unit, "amount": 150},
+            ],
+        }])
+        data = response.json()
+        diet = self.client.post("/api/diet-plans/", {
+            "name": data["name"], "goal": data["goal"], "description": data["description"],
+            "kind": "weekly", "suggestion": data["suggestion"],
+        }, format="json")
+
+        self.assertEqual(diet.status_code, 201, diet.data)
+        saved = DietPlan.objects.get(pk=diet.data["id"])
+        self.assertEqual(saved.days.count(), 7)
+        self.assertEqual(Meal.objects.filter(day__plan=saved).count(), 7)
+        self.assertEqual(DietItem.objects.filter(meal__day__plan=saved, food=self.food, amount=125).count(), 7)
+        self.assertFalse(saved.assignments.exists())
+
+    @patch("apps.branding.plan_suggestions.suggest_plan")
+    def test_empty_catalog_and_invalid_provider_ids_are_rejected(self, suggest_plan):
+        self.configure(self.api_key)
+        self.client.force_authenticate(self.trainer)
+        Food.objects.all().delete()
+
+        empty = self.request_suggestion(plan_type="diet")
+
+        self.assertEqual(empty.status_code, 409)
+        self.assertEqual(empty.data["code"], "catalog_empty")
+        suggest_plan.assert_not_called()
+
+        draft = self.workout_draft()
+        draft["days"][0]["exercises"][0]["move"] = self.move.pk + 1000
+        suggest_plan.return_value = draft
+        invalid = self.request_suggestion()
+
+        self.assertEqual(invalid.status_code, 502)
+        self.assertEqual(invalid.data["code"], "invalid_suggestion")
+        self.assertFalse(WorkoutPlan.objects.exists())
 
 
 class BackupDownloadTests(APITestCase):

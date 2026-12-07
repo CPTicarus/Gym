@@ -41,3 +41,15 @@ class BackupDownloadTicket(models.Model):
     kind = models.CharField(max_length=8)
     file_name = models.CharField(max_length=64)
     expires_at = models.DateTimeField(db_index=True)
+
+
+class PlanSuggestionSettings(models.Model):
+    """The encrypted provider credential for this gym's deployment."""
+
+    class Provider(models.TextChoices):
+        OPENAI = "openai", "OpenAI"
+        ANTHROPIC = "anthropic", "Anthropic Claude"
+        GEMINI = "gemini", "Google Gemini"
+
+    provider = models.CharField(max_length=16, choices=Provider.choices, default=Provider.OPENAI)
+    encrypted_api_key = models.TextField(editable=False)

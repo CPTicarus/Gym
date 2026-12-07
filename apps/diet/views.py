@@ -60,6 +60,18 @@ class FoodViewSet(viewsets.ModelViewSet):
     def perform_create(self, serializer):
         serializer.save(created_by=self.request.user)
 
+    def get_queryset(self):
+        foods = super().get_queryset()
+        if self.action in ("update", "partial_update", "destroy"):
+            return foods.select_for_update()
+        return foods
+
+    @transaction.atomic
+    def update(self, request, *args, **kwargs):
+        # A concurrent plan creation may be using the current unit.
+        return super().update(request, *args, **kwargs)
+
+    @transaction.atomic
     def destroy(self, request, *args, **kwargs):
         """Refused while any plan uses the food (the foreign keys PROTECT
         it) — and the refusal names those plans, since "in use" alone
@@ -108,11 +120,12 @@ class DietPlanViewSet(viewsets.ModelViewSet):
     def get_serializer_class(self):
         return DietPlanListSerializer if self.action == "list" else DietPlanSerializer
 
+    @transaction.atomic
     def perform_create(self, serializer):
         plan = serializer.save(created_by=self.request.user)
         # An allowed-foods plan has no days at all — it starts as an empty
         # list, which is the blank sheet a trainer picks it for.
-        if plan.kind != DietPlan.Kind.WEEKLY:
+        if plan.kind != DietPlan.Kind.WEEKLY or "suggestion" in serializer.validated_data:
             return
         days = DietDay.objects.bulk_create(
             DietDay(plan=plan, day_of_week=value) for value, _ in DietDay.Weekday.choices

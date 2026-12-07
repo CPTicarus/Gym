@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 
 import { deleteDietAssignment, listDietAssignments, updateDietAssignment } from "../../api/diet.js";
+import { getPlanSuggestionAvailability } from "../../api/planSuggestions.js";
 import {
   deleteSupplementAssignment,
   listSupplementAssignments,
@@ -15,6 +16,9 @@ import {
 } from "../../api/workouts.js";
 import { PencilIcon, TrashIcon } from "../../components/common/icons.jsx";
 import JalaliDateInput from "../../components/common/JalaliDateInput.jsx";
+import DietPlanCreateModal from "../../components/diet/DietPlanCreateModal.jsx";
+import PlanSuggestionModal from "../../components/plans/PlanSuggestionModal.jsx";
+import WorkoutPlanCreateModal from "../../components/plans/WorkoutPlanCreateModal.jsx";
 import EditUserModal from "../../components/users/EditUserModal.jsx";
 import ExtendMembershipButton, { extendedMessage } from "../../components/users/ExtendMembershipButton.jsx";
 import MemberTrainerForm from "../../components/users/MemberTrainerForm.jsx";
@@ -22,6 +26,7 @@ import {
   ASSIGNMENT_STATUSES,
   assignmentBadgeClass,
 } from "../../constants/planOptions.js";
+import { DEFAULT_PLAN_SUGGESTION_PROVIDER } from "../../constants/planSuggestionProviders.js";
 import MemberBodyPhotos from "../../components/body/MemberBodyPhotos.jsx";
 import { ROLE_LABELS } from "../../constants/roles.js";
 import { conditionLabel } from "../../constants/healthConditions.js";
@@ -98,6 +103,9 @@ export default function UserDetailPage() {
   const [dietAssignments, setDietAssignments] = useState([]);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState(null);
+  const [suggestionProvider, setSuggestionProvider] = useState(null);
+  const [suggestionFlow, setSuggestionFlow] = useState(null);
+  const isTrainerMemberProfile = role === "trainer" && user?.role === "member" && String(user.id) === userId;
 
   const [startDate, setStartDate] = useState("");
   const [endDate, setEndDate] = useState("");
@@ -122,6 +130,8 @@ export default function UserDetailPage() {
 
   useEffect(() => {
     let cancelled = false;
+    setSuggestionProvider(null);
+    setSuggestionFlow(null);
     async function init() {
       setIsLoading(true);
       setError(null);
@@ -143,6 +153,21 @@ export default function UserDetailPage() {
       cancelled = true;
     };
   }, [userId, loadAssignments]);
+
+  useEffect(() => {
+    if (!isTrainerMemberProfile) return;
+    const controller = new AbortController();
+    getPlanSuggestionAvailability(controller.signal)
+      .then(({ configured, provider }) => {
+        if (!controller.signal.aborted) {
+          setSuggestionProvider(configured ? provider ?? DEFAULT_PLAN_SUGGESTION_PROVIDER : null);
+        }
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setSuggestionProvider(null);
+      });
+    return () => controller.abort();
+  }, [isTrainerMemberProfile]);
 
   function handleExtended(updated) {
     setUser((prev) => ({ ...prev, ...updated }));
@@ -180,6 +205,8 @@ export default function UserDetailPage() {
   if (!user) return null;
 
   const name = fullName(user);
+  const canSuggest = isTrainerMemberProfile && suggestionProvider !== null;
+  const planFlow = canSuggest && suggestionFlow?.memberId === user.id ? suggestionFlow : null;
 
   return (
     <div>
@@ -201,6 +228,25 @@ export default function UserDetailPage() {
           )}
         </div>
       </div>
+
+      {canSuggest && (
+        <div className="mb-4 flex flex-wrap gap-2">
+          <button
+            type="button"
+            className="btn btn-secondary"
+            onClick={() => setSuggestionFlow({ memberId: user.id, planType: "workout" })}
+          >
+            پیشنهاد برنامه تمرینی
+          </button>
+          <button
+            type="button"
+            className="btn btn-secondary"
+            onClick={() => setSuggestionFlow({ memberId: user.id, planType: "diet" })}
+          >
+            پیشنهاد برنامه غذایی
+          </button>
+        </div>
+      )}
 
       {error && <p className="error-text">{error}</p>}
       {toast && <p className="success-text">{toast}</p>}
@@ -500,6 +546,26 @@ export default function UserDetailPage() {
           </ul>
         </section>
       )}
+
+      {planFlow && !planFlow.draft && (
+        <PlanSuggestionModal
+          member={user}
+          planType={planFlow.planType}
+          provider={suggestionProvider}
+          onClose={() => setSuggestionFlow(null)}
+          onUseSuggestion={(draft, dietKind) => setSuggestionFlow({ ...planFlow, draft, dietKind })}
+        />
+      )}
+      {planFlow?.draft && (planFlow.planType === "workout" ? (
+        <WorkoutPlanCreateModal draft={planFlow.draft} member={user} onClose={() => setSuggestionFlow(null)} />
+      ) : (
+        <DietPlanCreateModal
+          draft={planFlow.draft}
+          member={user}
+          initialKind={planFlow.dietKind}
+          onClose={() => setSuggestionFlow(null)}
+        />
+      ))}
 
       {isEditOpen && (
         <EditUserModal

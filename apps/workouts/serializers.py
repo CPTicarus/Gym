@@ -5,6 +5,7 @@ from rest_framework import serializers
 from apps.moves.models import Move
 from apps.moves.serializers import MoveListSerializer
 from apps.plan_assignments import AssignableMemberField
+from apps.plan_suggestion_fields import SuggestionIntegerField, SuggestionObjectSerializer
 
 from .models import (
     DailyExercise,
@@ -17,6 +18,7 @@ from .models import (
     WorkoutSession,
     validate_exercise_amount,
 )
+
 
 class _MoveFieldsMixin(serializers.Serializer):
     """Shared by every exercise-item serializer below: write with a move id,
@@ -192,6 +194,63 @@ class WorkoutPlanListSerializer(serializers.ModelSerializer):
         fields = ["id", "name", "goal", "is_template", "min_bmi", "max_bmi", "created_by", "created_at"]
 
 
+_MAX_EXERCISE_INTEGER = 2**31 - 1
+
+
+class _SuggestedExerciseSerializer(SuggestionObjectSerializer):
+    move = SuggestionIntegerField(source="move_id", min_value=1, max_value=2**63 - 1)
+    sets = SuggestionIntegerField(min_value=1, max_value=_MAX_EXERCISE_INTEGER)
+    reps = SuggestionIntegerField(
+        min_value=1, max_value=_MAX_EXERCISE_INTEGER, required=False, allow_null=True,
+    )
+    duration_seconds = SuggestionIntegerField(
+        min_value=1, max_value=_MAX_EXERCISE_INTEGER, required=False, allow_null=True,
+    )
+
+    def validate(self, attrs):
+        if (attrs.get("reps") is None) == (attrs.get("duration_seconds") is None):
+            raise serializers.ValidationError("Provide either reps or a duration.")
+        return attrs
+
+
+class _SuggestedDayExerciseSerializer(_SuggestedExerciseSerializer):
+    rest_seconds = SuggestionIntegerField(
+        min_value=0, max_value=_MAX_EXERCISE_INTEGER, required=False, allow_null=True,
+    )
+
+
+class _SuggestedWorkoutDaySerializer(SuggestionObjectSerializer):
+    name = serializers.CharField(max_length=WorkoutDay._meta.get_field("name").max_length)
+    exercises = _SuggestedDayExerciseSerializer(many=True, min_length=1, max_length=12)
+
+
+class WorkoutSuggestionSerializer(SuggestionObjectSerializer):
+    warmup_exercises = _SuggestedExerciseSerializer(many=True, required=False, max_length=8)
+    days = _SuggestedWorkoutDaySerializer(many=True, min_length=1, max_length=7)
+    daily_exercises = _SuggestedExerciseSerializer(many=True, required=False, max_length=8)
+
+    @staticmethod
+    def validate_moves(suggestion, *, lock=False):
+        move_ids = {
+            entry["move_id"]
+            for exercises in (
+                suggestion.get("warmup_exercises", []),
+                suggestion.get("daily_exercises", []),
+                *(day["exercises"] for day in suggestion["days"]),
+            )
+            for entry in exercises
+        }
+        moves = Move.objects.filter(pk__in=move_ids).order_by("pk")
+        if lock:
+            moves = moves.select_for_update()
+        if move_ids != set(moves.values_list("pk", flat=True)):
+            raise serializers.ValidationError("One or more suggested moves are no longer in the library.")
+
+    def validate(self, attrs):
+        self.validate_moves(attrs)
+        return attrs
+
+
 class WorkoutPlanSerializer(serializers.ModelSerializer):
     """Full detail — all 3 sections nested in one response, which is what
     both the plan-builder UI and a member's plan-detail screen want."""
@@ -200,22 +259,54 @@ class WorkoutPlanSerializer(serializers.ModelSerializer):
     warmup_exercises = WarmupExerciseSerializer(many=True, read_only=True)
     days = WorkoutDaySerializer(many=True, read_only=True)
     daily_exercises = DailyExerciseSerializer(many=True, read_only=True)
+    suggestion = serializers.JSONField(required=False, write_only=True)
 
     class Meta:
         model = WorkoutPlan
         fields = [
             "id", "name", "description", "goal", "is_template", "min_bmi", "max_bmi", "created_by",
-            "warmup_exercises", "days", "daily_exercises",
+            "warmup_exercises", "days", "daily_exercises", "suggestion",
             "created_at", "updated_at",
         ]
         read_only_fields = ["id", "created_by", "created_at", "updated_at"]
 
     def validate(self, attrs):
+        if "suggestion" in attrs:
+            if self.instance is not None:
+                raise serializers.ValidationError({"suggestion": "Suggestions can only be used to create plans."})
+            suggestion = WorkoutSuggestionSerializer(data=attrs["suggestion"])
+            if not suggestion.is_valid():
+                raise serializers.ValidationError({"suggestion": suggestion.errors})
+            attrs["suggestion"] = suggestion.validated_data
         min_bmi = attrs.get("min_bmi", getattr(self.instance, "min_bmi", None))
         max_bmi = attrs.get("max_bmi", getattr(self.instance, "max_bmi", None))
         if min_bmi is not None and max_bmi is not None and min_bmi > max_bmi:
             raise serializers.ValidationError({"max_bmi": "max_bmi cannot be less than min_bmi."})
         return attrs
+
+    @transaction.atomic
+    def create(self, validated_data):
+        suggestion = validated_data.pop("suggestion", None)
+        if suggestion is None:
+            return super().create(validated_data)
+        try:
+            WorkoutSuggestionSerializer.validate_moves(suggestion, lock=True)
+        except serializers.ValidationError as exc:
+            raise serializers.ValidationError({"suggestion": exc.detail}) from exc
+
+        plan = super().create(validated_data)
+        for field, model in (("warmup_exercises", WarmupExercise), ("daily_exercises", DailyExercise)):
+            model.objects.bulk_create(
+                model(plan=plan, order=order, **exercise)
+                for order, exercise in enumerate(suggestion.get(field, []))
+            )
+        for order, day_data in enumerate(suggestion["days"]):
+            day = WorkoutDay.objects.create(plan=plan, order=order, name=day_data["name"])
+            WorkoutDayExercise.objects.bulk_create(
+                WorkoutDayExercise(day=day, order=order, **exercise)
+                for order, exercise in enumerate(day_data["exercises"])
+            )
+        return plan
 
 
 class WorkoutAssignmentListSerializer(serializers.ModelSerializer):

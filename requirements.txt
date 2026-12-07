@@ -6,3 +6,4 @@ django-filter>=24.2
 python-decouple>=3.8
 Pillow>=10.4
 psycopg2-binary>=2.9
+cryptography>=51.0.1

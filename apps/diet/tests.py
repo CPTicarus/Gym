@@ -108,6 +108,56 @@ class DietPlanKindTests(APITestCase):
         self.assertEqual(response.data["days"], [])
         self.assertEqual(response.data["allowed_foods"], [])
 
+    def test_suggested_weekly_plan_uses_the_reviewed_meals(self):
+        response = self.client.post("/api/diet-plans/", {
+            "name": "Reviewed weekly plan",
+            "suggestion": {
+                "days": [
+                    {"day_of_week": weekday, "meals": [{
+                        "name": "Brunch", "time": "11:30",
+                        "items": [{"food": self.rice.pk, "amount": 125.5, "unit": "g"}],
+                    }]}
+                    for weekday in range(7)
+                ],
+            },
+        }, format="json")
+
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED, response.data)
+        self.assertEqual([day["day_of_week"] for day in response.data["days"]], list(range(7)))
+        for day in response.data["days"]:
+            self.assertEqual(len(day["meals"]), 1)
+            meal = day["meals"][0]
+            self.assertEqual((meal["name"], meal["time"]), ("Brunch", "11:30:00"))
+            self.assertEqual(
+                [(item["food"], item["amount"]) for item in meal["items"]],
+                [(self.rice.pk, 125.5)],
+            )
+        self.assertFalse(DietPlan.objects.get(pk=response.data["id"]).assignments.exists())
+
+    def test_suggested_allowed_foods_check_duplicates_and_stale_units(self):
+        egg = {"food": self.egg.pk, "amount": None, "unit": "piece"}
+        invalid_lists = [[egg, egg], [{**egg, "unit": "g"}]]
+        for foods in invalid_lists:
+            with self.subTest(foods=foods):
+                response = self.client.post("/api/diet-plans/", {
+                    "name": "Invalid allowed foods", "kind": "allowed",
+                    "suggestion": {"allowed_foods": foods},
+                }, format="json")
+                self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+                self.assertIn("suggestion", response.data)
+        self.assertFalse(DietPlan.objects.exists())
+
+        response = self.client.post("/api/diet-plans/", {
+            "name": "Reviewed allowed foods", "kind": "allowed",
+            "suggestion": {"allowed_foods": [egg]},
+        }, format="json")
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED, response.data)
+        self.assertEqual(response.data["days"], [])
+        self.assertEqual(
+            [(item["food"], item["amount"]) for item in response.data["allowed_foods"]],
+            [(self.egg.pk, None)],
+        )
+
     def test_kind_cannot_change_after_creation(self):
         plan = DietPlan.objects.create(name="a", kind="allowed")
         response = self.client.patch(f"/api/diet-plans/{plan.pk}/", {"kind": "weekly"})

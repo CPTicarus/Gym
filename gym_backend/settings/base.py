@@ -166,10 +166,8 @@ REST_FRAMEWORK = {
     ],
     "DEFAULT_PAGINATION_CLASS": "rest_framework.pagination.PageNumberPagination",
     "PAGE_SIZE": 20,
-    # Only the two views that check a password throttle — login, and
-    # changing your own — plus self sign-up, the one way to create an
-    # account without one. The rest of the API sits behind JWT and doesn't
-    # need a global limit.
+    # Apply limits to password attempts, self sign-up, and calls that incur
+    # external provider charges. There is no global limit.
     #
     # This exists because member passwords are allowed to be short: a
     # 4-digit PIN is 10,000 guesses, which is seconds of scripted traffic
@@ -183,6 +181,7 @@ REST_FRAMEWORK = {
         "password_change": config("PASSWORD_CHANGE_THROTTLE_RATE", default="10/hour"),
         # Self sign-up, per IP address — see RegisterRateThrottle.
         "register": config("REGISTER_THROTTLE_RATE", default="20/hour"),
+        "plan_suggestion": "6/minute",
     },
 }
 

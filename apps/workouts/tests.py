@@ -16,6 +16,59 @@ def make_user(role, username):
     )
 
 
+class WorkoutSuggestionCreationTests(APITestCase):
+    def setUp(self):
+        self.trainer = make_user(User.Role.TRAINER, "trainer")
+        self.client.force_authenticate(self.trainer)
+        self.move = Move.objects.create(name="Easy walk")
+        self.url = "/api/workout-plans/"
+
+    def test_creates_editable_warmup_days_and_daily_exercises(self):
+        timed = {"move": self.move.pk, "sets": 1, "duration_seconds": 120}
+        reps = {"move": self.move.pk, "sets": 2, "reps": 8, "rest_seconds": 60}
+        response = self.client.post(self.url, {
+            "name": "Reviewed workout",
+            "suggestion": {
+                "warmup_exercises": [timed],
+                "days": [{"name": "Day one", "exercises": [reps, timed]}],
+                "daily_exercises": [timed],
+            },
+        }, format="json")
+
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED, response.data)
+        plan = WorkoutPlan.objects.get(pk=response.data["id"])
+        self.assertEqual(plan.created_by, self.trainer)
+        self.assertFalse(plan.assignments.exists())
+        self.assertEqual(response.data["warmup_exercises"][0]["duration_seconds"], 120)
+        self.assertEqual(response.data["daily_exercises"][0]["move"], self.move.pk)
+        self.assertEqual(
+            [(entry["order"], entry["reps"], entry["duration_seconds"], entry["rest_seconds"])
+             for entry in response.data["days"][0]["exercises"]],
+            [(0, 8, None, 60), (1, None, 120, None)],
+        )
+
+        update = self.client.patch(f"{self.url}{plan.pk}/", {"suggestion": {}}, format="json")
+        self.assertEqual(update.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(plan.days.count(), 1)
+
+    def test_rejects_an_invalid_suggestion_before_creating_a_plan(self):
+        for move, targets in (
+            (str(self.move.pk), {"reps": 8}),
+            (self.move.pk + 1, {"reps": 8}),
+            (self.move.pk, {"reps": 8, "duration_seconds": 120}),
+        ):
+            with self.subTest(move=move, targets=targets):
+                response = self.client.post(self.url, {
+                    "name": "Invalid workout",
+                    "suggestion": {
+                        "days": [{"name": "Day one", "exercises": [{"move": move, "sets": 2, **targets}]}],
+                    },
+                }, format="json")
+                self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+                self.assertIn("suggestion", response.data)
+        self.assertFalse(WorkoutPlan.objects.exists())
+
+
 class SupersetTests(APITestCase):
     def setUp(self):
         self.trainer = make_user(User.Role.TRAINER, "trainer")
