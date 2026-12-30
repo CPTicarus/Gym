@@ -91,10 +91,11 @@ export async function listMemberBodyPhotos(userId) {
 /** The image bytes for one photo, as a Blob. `version` (the photo's
  *  uploaded_at) rides along as a query string: a replaced photo keeps its
  *  id, so the URL has to change some other way to be fetched afresh. */
-export async function getBodyPhotoBlob(photoId, version) {
+export async function getBodyPhotoBlob(photoId, version, signal) {
   const { data } = await axiosClient.get(`/body-photos/${photoId}/file/`, {
     params: version ? { v: version } : undefined,
     responseType: "blob",
+    signal,
   });
   return data;
 }
@@ -125,12 +126,12 @@ export async function deleteBodyPhotoExample(exampleId) {
 }
 
 /** Same `version` idea as getBodyPhotoBlob, and it matters more here:
- *  examples are cached for ten minutes, so a re-shot example would
- *  otherwise keep showing the old picture from the browser's cache. */
-export async function getBodyPhotoExampleBlob(exampleId, version) {
+ *  re-shot examples keep their ID, so the timestamp refreshes the preview. */
+export async function getBodyPhotoExampleBlob(exampleId, version, signal) {
   const { data } = await axiosClient.get(`/body-photo-examples/${exampleId}/file/`, {
     params: version ? { v: version } : undefined,
     responseType: "blob",
+    signal,
   });
   return data;
 }

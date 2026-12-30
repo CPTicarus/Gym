@@ -2,9 +2,10 @@ import { useCallback, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 
 import { claimMember, listUnassignedMembers, listUsers } from "../../api/users.js";
+import AddMemberModal from "../../components/users/AddMemberModal.jsx";
 import AddUserModal from "../../components/users/AddUserModal.jsx";
+import MembershipStatusBadge from "../../components/users/MembershipStatusBadge.jsx";
 import UserListItem from "../../components/users/UserListItem.jsx";
-import { useAppConfig } from "../../hooks/useAppConfig.js";
 import { useAuth } from "../../hooks/useAuth.js";
 import { fullName } from "../../utils/format.js";
 
@@ -21,8 +22,8 @@ export default function DashboardPage() {
   const navigate = useNavigate();
   const isAdmin = role === "admin";
   const isTrainer = role === "trainer";
-  const canAddUser = isAdmin || role === "accounting";
-  const { isSelfSignup } = useAppConfig();
+  const canAddUser = isAdmin || isTrainer;
+  const IntakeModal = isAdmin ? AddUserModal : AddMemberModal;
 
   const [users, setUsers] = useState([]);
   const [search, setSearch] = useState("");
@@ -88,6 +89,19 @@ export default function DashboardPage() {
     setIsLoading(true);
     setError(null);
     setClaimError(null);
+  }
+
+  function handleCreated() {
+    setIsAddOpen(false);
+    if (isTrainer) {
+      setShowUnassigned(true);
+      setSearch("");
+      setPage(1);
+      setClaimError(null);
+    }
+    setIsLoading(true);
+    setError(null);
+    setReloadVersion((version) => version + 1);
   }
 
   async function handleClaim(member) {
@@ -176,7 +190,7 @@ export default function DashboardPage() {
             ))}
           </select>
         )}
-        {isSelfSignup && !showTrainerQueue && (
+        {!showTrainerQueue && (
           <label className="checkbox-field filter-checkbox">
             <input type="checkbox" checked={waitingOnly} onChange={(e) => setWaitingOnly(e.target.checked)} />
             <span>فقط اعضای منتظر برنامه</span>
@@ -226,17 +240,7 @@ export default function DashboardPage() {
               />
             )) : users.map((u) => (
               <UserListItem key={u.id} user={u} to={`/users/${u.id}`}>
-                {u.role === "member" && u.membership_end_date && (
-                  <span className={`badge ${u.is_membership_active ? "badge-success badge-live" : "badge-danger"}`}>
-                    {u.is_membership_active ? "فعال" : "غیرفعال"}
-                  </span>
-                )}
-                {/* Signed up, never paid — their plans stay locked until
-                    they do (User.plans_locked; never set in a
-                    staff-managed gym). */}
-                {u.plans_locked && !u.membership_end_date && (
-                  <span className="badge badge-accent">پرداخت‌نشده</span>
-                )}
+                {u.role === "member" && <MembershipStatusBadge member={u} />}
                 {/* Height and weight are what a plan is written from. */}
                 {waitingOnly && u.bmi == null && <span className="badge badge-neutral">بدون قد و وزن</span>}
               </UserListItem>
@@ -257,14 +261,12 @@ export default function DashboardPage() {
         </>
       )}
 
-      {isAddOpen && (
-        <AddUserModal
+      {canAddUser && isAddOpen && (
+        <IntakeModal
           canCreateStaff={isAdmin}
+          canSetMembershipDates={isAdmin}
           onClose={() => setIsAddOpen(false)}
-          onCreated={() => {
-            setIsAddOpen(false);
-            load();
-          }}
+          onCreated={handleCreated}
         />
       )}
     </div>

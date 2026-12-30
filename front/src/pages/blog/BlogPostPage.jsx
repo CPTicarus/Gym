@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 
 import { deletePost, getPost } from "../../api/blog.js";
+import AuthenticatedImage from "../../components/common/AuthenticatedImage.jsx";
 import { POST_CATEGORY_LABELS } from "../../constants/blogOptions.js";
 import { formatDate } from "../../utils/format.js";
 
@@ -74,8 +75,9 @@ export default function BlogPostPage() {
       </Link>
 
       {post.cover_image && (
-        <img
+        <AuthenticatedImage
           src={post.cover_image}
+          version={post.updated_at}
           alt=""
           className="mb-4 w-full rounded-lg border border-line bg-neutral-soft object-cover"
         />

@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 
+import { fetchAllAssignmentPages } from "../../api/planAssignments.js";
+
 import {
   addAllowedFood,
   addDietItem,
@@ -133,8 +135,7 @@ export default function DietBuilderPage() {
   }, [planId]);
 
   const loadAssignments = useCallback(async () => {
-    const data = await listDietAssignments({ plan: planId });
-    setAssignments(data.results ?? data);
+    setAssignments(await fetchAllAssignmentPages(listDietAssignments, { plan: planId }));
   }, [planId]);
 
   // A food added from a picker joins the library list straight away, so
@@ -166,22 +167,18 @@ export default function DietBuilderPage() {
     };
   }, [planId, loadAssignments]);
 
-  async function handleAssign(userId) {
-    const result = await assignDietPlan(planId, userId);
+  async function handleAssign(userId, quote) {
+    const result = await assignDietPlan(planId, userId, quote);
     setToast(
       result.previous_plan_archived
         ? `برنامه غذایی اختصاص داده شد؛ برنامه قبلی این عضو («${result.previous_plan_archived}») به‌عنوان آرشیو ثبت شد.`
         : "برنامه غذایی با موفقیت اختصاص داده شد."
     );
-    await loadAssignments();
+    await loadAssignments().catch(() => setError("اختصاص ثبت شد، اما تازه‌سازی فهرست اختصاص‌ها با مشکل مواجه شد."));
   }
 
   async function handleDeletePlan() {
-    const activeCount = assignments?.length ?? 0;
-    const warning =
-      activeCount > 0
-        ? `این برنامه به ${activeCount} عضو اختصاص داده شده. با حذف برنامه، این اختصاص‌ها هم حذف می‌شوند.\n\nبرنامه «${plan.name}» برای همیشه حذف شود؟`
-        : `برنامه «${plan.name}» برای همیشه حذف شود؟ این کار قابل بازگشت نیست.`;
+    const warning = `برنامه «${plan.name}» از فهرست برنامه‌ها برداشته شود؟ اختصاص‌های موجود به بایگانی منتقل می‌شوند و سابقه پرداخت باقی می‌ماند.`;
     if (!window.confirm(warning)) return;
     setIsDeleting(true);
     try {
@@ -311,6 +308,10 @@ export default function DietBuilderPage() {
         <h2 className="plan-section-title">اختصاص داده شده به</h2>
         <PlanAssignments
           assignments={assignments}
+          kind="diet"
+          onChanged={(updated) => setAssignments((current) =>
+            current.map((assignment) => assignment.id === updated.id ? { ...assignment, ...updated } : assignment)
+          )}
           onStatusChange={async (a, status) => {
             await updateDietAssignment(a.id, { status });
             await loadAssignments();

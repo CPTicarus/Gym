@@ -105,17 +105,9 @@ STATIC_ROOT = BASE_DIR / "staticfiles"
 MEDIA_URL = "media/"
 MEDIA_ROOT = BASE_DIR / "media"
 
-# Uploads that must NOT be readable by anyone holding the URL.
-#
-# Everything under MEDIA_ROOT is served as a plain static file -- by the
-# static() helper in gym_backend/urls.py during development, and by the web
-# server in production. That is correct for a blog cover or a move demo,
-# and completely wrong for a member's progress photos, which are pictures
-# of someone's body: no login, no role check, just a URL that works forever
-# for whoever ends up holding it.
-#
-# Body photos and chat attachments live outside MEDIA_ROOT and are streamed
-# through views that check who is asking.
+# Only profile images are served as static uploads from MEDIA_ROOT. Move demos
+# and blog covers keep their upload paths there and use authenticated API views.
+# Body photos and chat attachments are stored in a separate private tree.
 PRIVATE_MEDIA_ROOT = BASE_DIR / "private_media"
 BACKUP_DIR = PRIVATE_MEDIA_ROOT / "backups"
 BACKUP_ACCEL_REDIRECT = None

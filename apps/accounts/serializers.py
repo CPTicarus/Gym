@@ -15,6 +15,8 @@ from .models import (
     validate_body_photo_size,
 )
 from .passwords import validate_password_for_role
+from .permissions import member_access_locked
+from .signup import signup_policy
 
 User = get_user_model()
 
@@ -125,6 +127,12 @@ class HealthConditionSerializer(serializers.ModelSerializer):
         return attrs
 
 
+_BODY_METRIC_FIELDS = (
+    "latest_weight_kg", "latest_waist_cm", "latest_hips_cm", "latest_chest_cm",
+    "latest_arm_cm", "latest_thigh_cm", "whr", "whtr", "bmi",
+)
+
+
 class _BodyMetricsFieldsMixin(serializers.Serializer):
     """Shared read-only body-metrics fields, mixed into every serializer
     that shows a user's profile (list/admin/self). All of these are
@@ -165,14 +173,22 @@ class TrainerChoiceField(serializers.PrimaryKeyRelatedField):
         return instance.get_full_name() or f"Trainer {instance.pk}"
 
 
+class SignupTrainerChoiceField(TrainerChoiceField):
+    def run_validation(self, data=serializers.empty):
+        if data is not serializers.empty and data is not None and not signup_policy().member_chooses_trainer:
+            raise serializers.ValidationError(
+                "Trainer selection is disabled for public sign-up.",
+                code="trainer_choice_disabled",
+            )
+        return super().run_validation(data)
+
+
 class UserSerializer(_BodyMetricsFieldsMixin, serializers.ModelSerializer):
     """General-purpose read serializer — e.g. admin's user directory,
     or a member looking up a trainer's basic info."""
 
     is_membership_active = serializers.BooleanField(read_only=True)
-    # So staff can see which members can't open their plans until they pay.
-    # Always false in a staff-managed gym (see User.plans_locked).
-    plans_locked = serializers.BooleanField(read_only=True)
+    membership_status = serializers.CharField(read_only=True)
     # Read-only here on purpose: a trainer needs to know about a bad knee
     # before writing a programme, but it's the member's own health record
     # and only they edit it (see HealthConditionViewSet).
@@ -185,12 +201,12 @@ class UserSerializer(_BodyMetricsFieldsMixin, serializers.ModelSerializer):
             "id", "username", "national_id", "email", "first_name", "last_name",
             "role", "trainer", "phone_number", "date_of_birth", "gender",
             "profile_picture", "membership_start_date", "membership_end_date",
-            "is_membership_active", "plans_locked", "height_cm", "latest_weight_kg",
+            "is_membership_active", "membership_status", "height_cm", "latest_weight_kg",
             "latest_waist_cm", "latest_hips_cm", "latest_chest_cm", "latest_arm_cm",
             "latest_thigh_cm", "whr", "whtr", "bmi", "health_conditions", "created_at",
         ]
         read_only_fields = [
-            "id", "role", "national_id", "created_at", "is_membership_active", "plans_locked",
+            "id", "role", "national_id", "created_at", "is_membership_active", "membership_status",
             "height_cm",
         ]
 
@@ -205,7 +221,7 @@ class UserAdminSerializer(_NationalIdFieldMixin, _BodyMetricsFieldsMixin, serial
     behalf by an admin."""
 
     is_membership_active = serializers.BooleanField(read_only=True)
-    plans_locked = serializers.BooleanField(read_only=True)
+    membership_status = serializers.CharField(read_only=True)
     health_conditions = HealthConditionSerializer(many=True, read_only=True)
     trainer = TrainerSummarySerializer(read_only=True)
     trainer_id = TrainerChoiceField(source="trainer", required=False, allow_null=True, write_only=True)
@@ -216,12 +232,12 @@ class UserAdminSerializer(_NationalIdFieldMixin, _BodyMetricsFieldsMixin, serial
             "id", "username", "national_id", "email", "first_name", "last_name",
             "role", "trainer", "trainer_id", "phone_number", "date_of_birth", "gender",
             "profile_picture", "membership_start_date", "membership_end_date",
-            "is_membership_active", "plans_locked", "height_cm", "latest_weight_kg",
+            "is_membership_active", "membership_status", "height_cm", "latest_weight_kg",
             "latest_waist_cm", "latest_hips_cm", "latest_chest_cm", "latest_arm_cm",
             "latest_thigh_cm", "whr", "whtr", "bmi", "health_conditions", "is_active", "created_at",
         ]
         read_only_fields = [
-            "id", "username", "created_at", "is_membership_active", "plans_locked", "height_cm",
+            "id", "username", "created_at", "is_membership_active", "membership_status", "height_cm",
         ]
 
     def validate(self, attrs):
@@ -249,18 +265,16 @@ class MemberEditSerializer(_NationalIdFieldMixin, serializers.ModelSerializer):
     """
 
     is_membership_active = serializers.BooleanField(read_only=True)
-    # Echoed back so a page that just changed the dates knows whether that
-    # unlocked the member's plans.
-    plans_locked = serializers.BooleanField(read_only=True)
+    membership_status = serializers.CharField(read_only=True)
 
     class Meta:
         model = User
         fields = [
             "id", "username", "national_id", "email", "first_name", "last_name",
             "role", "phone_number", "date_of_birth", "gender",
-            "membership_start_date", "membership_end_date", "is_membership_active", "plans_locked",
+            "membership_start_date", "membership_end_date", "is_membership_active", "membership_status",
         ]
-        read_only_fields = ["id", "username", "role", "is_membership_active", "plans_locked"]
+        read_only_fields = ["id", "username", "role", "is_membership_active", "membership_status"]
 
     def validate_phone_number(self, value):
         return normalize_digits(value).strip()
@@ -276,18 +290,7 @@ class MemberEditSerializer(_NationalIdFieldMixin, serializers.ModelSerializer):
 
 
 class UserCreateSerializer(_RequiredIdentityFieldsMixin, serializers.ModelSerializer):
-    """Staff-side account creation — the front desk making an account on
-    someone's behalf.
-
-    `role` defaults to MEMBER, which is the overwhelming case and the only
-    one accounting is allowed to create (the view narrows it — see
-    UserViewSet.perform_create). An admin can create any role here rather
-    than being sent to a second endpoint for staff.
-
-    Membership dates only mean anything for members; they're dropped for
-    staff roles rather than quietly stored on an account whose
-    `is_membership_active` nobody will ever read.
-    """
+    """Create accounts for staff intake. Trainers can add unassigned members."""
 
     password = serializers.CharField(write_only=True)
     role = serializers.ChoiceField(choices=User.Role.choices, default=User.Role.MEMBER)
@@ -303,6 +306,16 @@ class UserCreateSerializer(_RequiredIdentityFieldsMixin, serializers.ModelSerial
         read_only_fields = ["id"]
 
     def validate(self, attrs):
+        request = self.context.get("request")
+        if request and not request.user.is_gym_admin:
+            errors = {
+                field: "Only admins can set membership dates when creating an account."
+                for field in ("membership_start_date", "membership_end_date")
+                if field in self.initial_data
+            }
+            if errors:
+                raise serializers.ValidationError(errors)
+
         start = attrs.get("membership_start_date")
         end = attrs.get("membership_end_date")
         if start and end and end < start:
@@ -351,7 +364,7 @@ class RegisterSerializer(_RequiredIdentityFieldsMixin, serializers.ModelSerializ
     password_confirm = serializers.CharField(write_only=True)
     gender = serializers.ChoiceField(choices=User.Gender.choices)
     date_of_birth = serializers.DateField()
-    trainer_id = TrainerChoiceField(source="trainer", required=False, allow_null=True, write_only=True)
+    trainer_id = SignupTrainerChoiceField(source="trainer", required=False, allow_null=True, write_only=True)
 
     class Meta:
         model = User
@@ -480,12 +493,10 @@ class MeSerializer(_BodyMetricsFieldsMixin, serializers.ModelSerializer):
     over time rather than as a single value."""
 
     is_membership_active = serializers.BooleanField(read_only=True)
-    # Self sign-up only (see apps/accounts/signup.py): whether the plan
-    # pages are closed to this member until they pay, and if so, whether a
-    # trainer has assigned anything yet — see get_plan_ready.
-    plans_locked = serializers.BooleanField(read_only=True)
+    membership_status = serializers.CharField(read_only=True)
     plan_ready = serializers.SerializerMethodField()
     trainer = serializers.SerializerMethodField()
+    member_access_locked = serializers.SerializerMethodField()
 
     class Meta:
         model = User
@@ -493,9 +504,9 @@ class MeSerializer(_BodyMetricsFieldsMixin, serializers.ModelSerializer):
             "id", "username", "national_id", "email", "first_name", "last_name",
             "role", "trainer", "phone_number", "date_of_birth", "gender",
             "profile_picture", "membership_start_date", "membership_end_date",
-            "is_membership_active", "plans_locked", "plan_ready", "height_cm",
-            "latest_weight_kg", "latest_waist_cm", "latest_hips_cm", "latest_chest_cm",
-            "latest_arm_cm", "latest_thigh_cm", "whr", "whtr", "bmi",
+            "is_membership_active", "membership_status", "member_access_locked",
+            "plan_ready", "height_cm",
+            *_BODY_METRIC_FIELDS,
         ]
         # national_id is shown but not self-editable: correcting one is an
         # identity change, which belongs with an admin, not with the person
@@ -511,17 +522,12 @@ class MeSerializer(_BodyMetricsFieldsMixin, serializers.ModelSerializer):
             return TrainerSummarySerializer(trainer).data
         return None
 
-    def get_plan_ready(self, user):
-        """While plans are locked, whether there's an active one of any kind
-        waiting behind the lock — the difference between "your plan is
-        ready, pay to open it" and "your trainer is still writing it".
-        Whether one exists, never what's in it. Null when nothing is
-        locked, where the question doesn't arise.
+    def get_member_access_locked(self, user):
+        return member_access_locked(user)
 
-        Through the reverse relations rather than the three plan apps'
-        models, all of which already import this one.
-        """
-        if not user.plans_locked:
+    def get_plan_ready(self, user):
+        """For an inactive member, report whether any active assignment is waiting."""
+        if not user.is_member or user.is_membership_active:
             return None
         return any(
             assignments.filter(status="active").exists()

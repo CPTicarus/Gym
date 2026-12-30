@@ -6,8 +6,7 @@ const baseURL = import.meta.env.VITE_API_BASE_URL ?? "http://localhost:8000/api"
 
 const axiosClient = axios.create({ baseURL });
 
-// Fired when a plan endpoint answers 402: in a self sign-up gym the member
-// hasn't paid (PlansUnlocked on the backend). AuthContext listens for it.
+// Ask AuthContext to reload a potentially stale membership status.
 export const PAYMENT_REQUIRED_EVENT = "gym:payment-required";
 
 axiosClient.interceptors.request.use((config) => {
@@ -61,12 +60,14 @@ axiosClient.interceptors.response.use(
       }
     }
 
-    // The profile the app holds can be behind the server here, e.g. a
-    // membership that lapsed after it was fetched. Saying so lets
-    // AuthContext re-read it, so the plan pages show the locked page
-    // instead of a load error.
     if (response?.status === 402) {
-      window.dispatchEvent(new Event(PAYMENT_REQUIRED_EVENT));
+      // Media requests use a Blob response even when the API returns JSON.
+      const data = response.data instanceof Blob
+        ? await response.data.text().then(JSON.parse).catch(() => null)
+        : response.data;
+      if (data?.code === "membership_payment_required") {
+        window.dispatchEvent(new Event(PAYMENT_REQUIRED_EVENT));
+      }
     }
 
     return Promise.reject(error);

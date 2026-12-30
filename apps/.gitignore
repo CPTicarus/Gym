@@ -1,3 +1,12 @@
 !.gitignore
 !/branding/migrations/
 !/chat/migrations/
+!/diet/migrations/
+/diet/migrations/*
+!/diet/migrations/0008_assignment_fees_and_plan_retirement.py
+!/supplements/migrations/
+/supplements/migrations/*
+!/supplements/migrations/0002_assignment_fees_and_plan_retirement.py
+!/workouts/migrations/
+/workouts/migrations/*
+!/workouts/migrations/0008_assignment_fees_and_plan_retirement.py

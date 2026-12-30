@@ -24,10 +24,6 @@
  */
 
 const SESSION_PREFIX = "gym_session_";
-// Deliberately NOT under SESSION_PREFIX: pruneSessions() deletes every
-// prefixed key that isn't today's, which would take the log with it.
-const LOG_KEY = "gym_workout_log";
-const LOG_LIMIT = 60;
 
 /** The three exercise sections of a session, in the order they're done. */
 export const SESSION_SECTIONS = ["warmup", "day", "daily"];
@@ -130,29 +126,6 @@ export function pruneSessions() {
     stale.forEach((key) => localStorage.removeItem(key));
   } catch {
     /* pruning is housekeeping — failing to do it breaks nothing today */
-  }
-}
-
-/**
- * Finished sessions, newest first. Device-local: there's no server-side
- * session log yet, so this is what makes "how long did I train" answerable
- * at all rather than being thrown away the moment the summary is dismissed.
- */
-export function readWorkoutLog() {
-  try {
-    const parsed = JSON.parse(localStorage.getItem(LOG_KEY) ?? "[]");
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
-  }
-}
-
-export function appendWorkoutLog(entry) {
-  try {
-    const next = [{ ...entry, date: todayKey() }, ...readWorkoutLog()].slice(0, LOG_LIMIT);
-    localStorage.setItem(LOG_KEY, JSON.stringify(next));
-  } catch {
-    /* the summary the member is looking at is still correct */
   }
 }
 

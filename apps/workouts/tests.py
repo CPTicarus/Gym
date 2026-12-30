@@ -1,5 +1,5 @@
 from django.contrib.auth import get_user_model
-from django.test import override_settings
+from django.utils import timezone
 from rest_framework import status
 from rest_framework.test import APITestCase
 
@@ -237,14 +237,11 @@ class SupersetTests(APITestCase):
         self.assertNotEqual(copied_id, Superset.objects.filter(day=self.day).get().pk)
         self.assertEqual({e["superset"] for e in day["exercises"]}, {copied_id})
 
-    # Pinned: this is about what a member sees, not whether they may see
-    # it -- in a self sign-up gym an unpaid member gets a 402 instead
-    # (apps/accounts/tests.py, PlanLockTests).
-    @override_settings(MEMBER_SIGNUP="staff")
     def test_member_sees_supersets_on_the_active_day(self):
         self._superset()
         member = make_user(User.Role.MEMBER, "member")
-        User.objects.filter(pk=member.pk).update(trainer=self.trainer)
+        User.objects.filter(pk=member.pk).update(trainer=self.trainer, membership_end_date=timezone.localdate())
+        member.refresh_from_db()
         self.client.post(f"/api/workout-plans/{self.plan.pk}/assign/", {"user": member.pk})
 
         self.client.force_authenticate(member)
@@ -264,7 +261,6 @@ class PerSetExerciseTests(APITestCase):
         self.move = Move.objects.create(name="Bench press")
         self.targets = [18, 15, 13, 12]
 
-    @override_settings(MEMBER_SIGNUP="staff")
     def test_all_sections_keep_targets_on_copy_and_assignment(self):
         for url in [self.plan_url + "warmup/", self.exercise_url, self.plan_url + "daily/"]:
             response = self.client.post(
@@ -277,7 +273,8 @@ class PerSetExerciseTests(APITestCase):
             self.assertEqual(timed.status_code, status.HTTP_201_CREATED)
         copied = self.client.post(self.plan_url + "duplicate/").data
         member = make_user(User.Role.MEMBER, "member")
-        User.objects.filter(pk=member.pk).update(trainer=self.trainer)
+        User.objects.filter(pk=member.pk).update(trainer=self.trainer, membership_end_date=timezone.localdate())
+        member.refresh_from_db()
         self.client.post(f"/api/workout-plans/{copied['id']}/assign/", {"user": member.pk})
         self.client.force_authenticate(member)
         assignment = self.client.get("/api/my-workout-plans/").data["results"][0]

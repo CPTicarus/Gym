@@ -8,8 +8,8 @@ import { useAppConfig } from "../../hooks/useAppConfig.js";
 import { useAuth } from "../../hooks/useAuth.js";
 
 export default function LoginPage() {
-  const { login, isAuthenticated, role } = useAuth();
-  const { isSelfSignup } = useAppConfig();
+  const { login, user } = useAuth();
+  const { isSelfSignup, refreshConfig } = useAppConfig();
   const navigate = useNavigate();
   const location = useLocation();
 
@@ -18,21 +18,27 @@ export default function LoginPage() {
   const [error, setError] = useState(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
-  // Already signed in (e.g. came back to /login with a live session) — move on.
   useEffect(() => {
-    if (isAuthenticated) {
-      navigate(location.state?.from?.pathname ?? getRoleHome(role), { replace: true });
+    if (user) return;
+    function refreshSignupPolicy() {
+      refreshConfig().catch(() => {});
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isAuthenticated]);
+    refreshSignupPolicy();
+    window.addEventListener("focus", refreshSignupPolicy);
+    return () => window.removeEventListener("focus", refreshSignupPolicy);
+  }, [user, refreshConfig]);
+
+  useEffect(() => {
+    if (!user) return;
+    navigate(location.state?.from ?? getRoleHome(user.role), { replace: true });
+  }, [location.state, navigate, user]);
 
   async function handleSubmit(e) {
     e.preventDefault();
     setError(null);
     setIsSubmitting(true);
     try {
-      const profile = await login(username, password);
-      navigate(location.state?.from?.pathname ?? getRoleHome(profile.role), { replace: true });
+      await login(username, password);
     } catch (err) {
       const status = err?.response?.status;
       setError(
@@ -49,13 +55,10 @@ export default function LoginPage() {
     <AuthShell>
       <form className="auth-form" onSubmit={handleSubmit} noValidate>
         <h1 className="form-title">ورود</h1>
-        {/* Only a staff-managed gym can say who made the account. Where
-            people sign themselves up, the desk may still have made some. */}
-        <p className="form-subtitle">
-          {isSelfSignup
-            ? "با نام کاربری و رمز عبورتان وارد شوید."
-            : "با حساب کاربری‌ای که باشگاه برایتان ساخته وارد شوید."}
-        </p>
+        <p className="form-subtitle">با نام کاربری و رمز عبورتان وارد شوید.</p>
+        {location.state?.signupClosed && !isSelfSignup && (
+          <p className="form-subtitle" role="status">برای ساخت حساب با باشگاه تماس بگیرید.</p>
+        )}
 
         <label className="field">
           <span className="label">نام کاربری</span>

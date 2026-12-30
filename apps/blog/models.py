@@ -1,7 +1,16 @@
 from django.conf import settings
 from django.db import models
 from django.db.models import F
+from django.db.models.fields.files import ImageFieldFile
+from django.urls import reverse
 from django.utils import timezone
+
+
+class PostCoverFile(ImageFieldFile):
+    @property
+    def url(self):
+        self._require_file()
+        return reverse("blog-post-cover", kwargs={"pk": self.instance.pk})
 
 
 class Post(models.Model):
@@ -30,6 +39,7 @@ class Post(models.Model):
     content = models.TextField()
     category = models.CharField(max_length=20, choices=Category.choices, blank=True)
     cover_image = models.ImageField(upload_to="blog/", null=True, blank=True)
+    cover_image.attr_class = PostCoverFile
 
     status = models.CharField(max_length=10, choices=Status.choices, default=Status.DRAFT)
     published_at = models.DateTimeField(null=True, blank=True)

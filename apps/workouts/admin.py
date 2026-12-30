@@ -1,5 +1,7 @@
 from django.contrib import admin
 
+from apps.plan_assignment_fees import AssignmentFeeAdminMixin
+
 from .models import (
     DailyExercise,
     Superset,
@@ -51,7 +53,7 @@ class WorkoutDayAdmin(admin.ModelAdmin):
 
 
 @admin.register(WorkoutAssignment)
-class WorkoutAssignmentAdmin(admin.ModelAdmin):
+class WorkoutAssignmentAdmin(AssignmentFeeAdminMixin, admin.ModelAdmin):
     list_display = ["plan", "user", "status", "assigned_by", "assigned_at"]
     list_filter = ["status"]
     search_fields = ["plan__name", "user__username", "user__email"]

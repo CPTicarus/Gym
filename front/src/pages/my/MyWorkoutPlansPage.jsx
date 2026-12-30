@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useState } from "react";
 import { Link } from "react-router-dom";
 
 import { listMyWorkoutPlans, listMyWorkoutSessions } from "../../api/workouts.js";
@@ -7,9 +7,17 @@ import MoveDetailModal from "../../components/moves/MoveDetailModal.jsx";
 import PrintButton from "../../components/common/PrintButton.jsx";
 import PrintHeader from "../../components/common/PrintHeader.jsx";
 import PlanHistoryList from "../../components/plans/PlanHistoryList.jsx";
+import {
+  AssignmentAccessDetails,
+  LockedAssignmentCard,
+  MemberPlanNotices,
+} from "../../components/plans/PlanAccessNotice.jsx";
 import SupersetFrame from "../../components/plans/SupersetFrame.jsx";
 import ExerciseDetail from "../../components/plans/ExerciseDetail.jsx";
 import { WORKOUT_GOAL_LABELS } from "../../constants/planOptions.js";
+import useMemberPlanAssignments from "../../hooks/useMemberPlanAssignments.js";
+import { useVisiblePolling } from "../../hooks/useVisiblePolling.js";
+import { hasPlanContent } from "../../utils/planAccess.js";
 import { dayBlocks } from "../../utils/supersets.js";
 
 /** A move as a member reads it; tapping opens its description and media. */
@@ -48,44 +56,27 @@ function ExerciseReadOnlyList({ exercises, supersets, emptyText, onViewMove }) {
 }
 
 export default function MyWorkoutPlansPage() {
-  const [assignments, setAssignments] = useState([]);
-  const [isLoading, setIsLoading] = useState(true);
-  const [error, setError] = useState(null);
-  const [viewMoveId, setViewMoveId] = useState(null);
+  const { assignments, isLoading, error, denial, refresh } = useMemberPlanAssignments(
+    listMyWorkoutPlans,
+    "بارگذاری برنامه‌ها با مشکل مواجه شد."
+  );
+  const [viewMove, setViewMove] = useState(null);
   const [sessions, setSessions] = useState(null);
 
-  useEffect(() => {
-    let cancelled = false;
-    async function load() {
-      try {
-        const data = await listMyWorkoutPlans();
-        if (!cancelled) setAssignments(data.results ?? data);
-      } catch {
-        if (!cancelled) setError("بارگذاری برنامه‌ها با مشکل مواجه شد.");
-      } finally {
-        if (!cancelled) setIsLoading(false);
-      }
+  const loadSessions = useCallback(async (signal) => {
+    try {
+      const data = await listMyWorkoutSessions();
+      if (!signal.aborted) setSessions(data.results ?? data);
+    } catch (requestError) {
+      if (!signal.aborted && requestError.response?.status === 402) setSessions(null);
     }
-    load();
-    return () => {
-      cancelled = true;
-    };
   }, []);
+  const refreshSessions = useVisiblePolling(loadSessions, { intervalMs: 30_000 });
 
-  // Fetched separately, and its failure is deliberately silent: the streak
-  // is a nice-to-have on top of the page, and losing it must not replace
-  // the plan someone came here to read with an error.
-  useEffect(() => {
-    let cancelled = false;
-    listMyWorkoutSessions()
-      .then((data) => {
-        if (!cancelled) setSessions(data.results ?? data ?? []);
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, []);
+  function refreshPlansAndSessions() {
+    void refresh();
+    void refreshSessions();
+  }
 
   const active = assignments.filter((a) => a.status === "active");
   const history = assignments.filter((a) => a.status !== "active");
@@ -99,16 +90,17 @@ export default function MyWorkoutPlansPage() {
           <h1 className="page-title">برنامه تمرینی من</h1>
           <p className="page-subtitle">برنامه‌هایی که مربی برای شما تنظیم کرده است.</p>
         </div>
-        <PrintButton />
+        {active.some(hasPlanContent) && <PrintButton />}
       </div>
 
       {error && <p className="error-text">{error}</p>}
+      <MemberPlanNotices assignments={assignments} denial={denial} onRefresh={refreshPlansAndSessions} />
 
-      <WorkoutStreakCard sessions={sessions} />
+      {!denial && <WorkoutStreakCard sessions={sessions} />}
 
       {isLoading ? (
         <p className="muted">در حال بارگذاری…</p>
-      ) : assignments.length === 0 ? (
+      ) : error || denial ? null : assignments.length === 0 ? (
         <div className="empty-state">
           <p>هنوز برنامه‌ای برای شما ثبت نشده. با مربی خود هماهنگ کنید.</p>
         </div>
@@ -120,8 +112,9 @@ export default function MyWorkoutPlansPage() {
             </div>
           )}
           {active.map((a) => {
+            if (!hasPlanContent(a)) return <LockedAssignmentCard key={a.id} assignment={a} />;
             const plan = a.plan_detail;
-            if (!plan) return null;
+            const onViewMove = (moveId) => setViewMove({ assignmentId: a.id, moveId });
             return (
               <div key={a.id} className="card plan-section">
                 <div className="plan-card-head">
@@ -131,6 +124,7 @@ export default function MyWorkoutPlansPage() {
                   <p className="muted plan-section-hint">{WORKOUT_GOAL_LABELS[plan.goal] ?? plan.goal}</p>
                 )}
                 {plan.description && <p className="plan-description">{plan.description}</p>}
+                <AssignmentAccessDetails assignment={a} />
 
                 {/* A screen-only action — on paper you're already at the gym. */}
                 <Link to={`/my-plans/session/${a.id}`} className="btn btn-primary btn-block no-print">
@@ -141,7 +135,7 @@ export default function MyWorkoutPlansPage() {
                 <ExerciseReadOnlyList
                   exercises={plan.warmup_exercises}
                   emptyText="حرکتی برای گرم کردن ثبت نشده."
-                  onViewMove={setViewMoveId}
+                  onViewMove={onViewMove}
                 />
 
                 <h3 className="day-block-title section-heading">روزهای تمرین</h3>
@@ -153,7 +147,7 @@ export default function MyWorkoutPlansPage() {
                         exercises={day.exercises}
                         supersets={day.supersets}
                         emptyText="حرکتی ثبت نشده."
-                        onViewMove={setViewMoveId}
+                        onViewMove={onViewMove}
                       />
                     </div>
                   ))
@@ -165,7 +159,7 @@ export default function MyWorkoutPlansPage() {
                 <ExerciseReadOnlyList
                   exercises={plan.daily_exercises}
                   emptyText="حرکت روزانه‌ای ثبت نشده."
-                  onViewMove={setViewMoveId}
+                  onViewMove={onViewMove}
                 />
               </div>
             );
@@ -175,7 +169,9 @@ export default function MyWorkoutPlansPage() {
         </>
       )}
 
-      {viewMoveId && <MoveDetailModal moveId={viewMoveId} onClose={() => setViewMoveId(null)} />}
+      {viewMove && active.some((a) => a.id === viewMove.assignmentId && hasPlanContent(a)) && (
+        <MoveDetailModal moveId={viewMove.moveId} onClose={() => setViewMove(null)} />
+      )}
     </div>
   );
 }

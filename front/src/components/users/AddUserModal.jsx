@@ -26,8 +26,7 @@ function isoFromDate(date) {
 // both fields stay editable for the exceptions.
 const MEMBERSHIP_LENGTH_DAYS = 30;
 
-// Only an admin ever sees this picker; accounting creates members and
-// nothing else, so for them the modal stays exactly as it was.
+// The role picker is for admin intake.
 const STAFF_CREATABLE_ROLES = ["member", "trainer", "admin", "accounting"];
 
 // Nobody at a front desk wants to invent a username and a password for
@@ -54,8 +53,8 @@ function defaultMembershipDates() {
   return { membership_start_date: isoFromDate(start), membership_end_date: isoFromDate(end) };
 }
 
-export default function AddUserModal({ canCreateStaff, onClose, onCreated }) {
-  const [form, setForm] = useState({
+export default function AddUserModal({ canCreateStaff, canSetMembershipDates, onClose, onCreated }) {
+  const [form, setForm] = useState(() => ({
     username: "",
     password: "",
     role: "member",
@@ -66,8 +65,8 @@ export default function AddUserModal({ canCreateStaff, onClose, onCreated }) {
     phone_number: "",
     gender: "",
     date_of_birth: "",
-    ...defaultMembershipDates(),
-  });
+    ...(canSetMembershipDates ? defaultMembershipDates() : {}),
+  }));
   // Which of the two derived fields the operator has taken over. Once a
   // field is touched it's theirs, and later edits to the national ID or
   // phone stop overwriting it.
@@ -76,6 +75,7 @@ export default function AddUserModal({ canCreateStaff, onClose, onCreated }) {
   const [error, setError] = useState(null);
 
   const isMember = form.role === "member";
+  const showMembershipDates = canSetMembershipDates && isMember;
 
   function set(field, value) {
     setForm((prev) => ({ ...prev, [field]: value }));
@@ -137,18 +137,10 @@ export default function AddUserModal({ canCreateStaff, onClose, onCreated }) {
     }
     setIsSaving(true);
     try {
-      // Blank dates must be omitted, not sent as "" — DRF rejects empty
-      // strings for nullable date fields.
-      const payload = { ...form };
-      if (!payload.membership_start_date) delete payload.membership_start_date;
-      if (!payload.membership_end_date) delete payload.membership_end_date;
-      if (!payload.date_of_birth) delete payload.date_of_birth;
-      // A membership window means nothing for a trainer or an admin; the
-      // backend drops them anyway, but there's no reason to send them.
-      if (!isMember) {
-        delete payload.membership_start_date;
-        delete payload.membership_end_date;
-      }
+      const { membership_start_date, membership_end_date, date_of_birth, ...payload } = form;
+      if (date_of_birth) payload.date_of_birth = date_of_birth;
+      if (showMembershipDates && membership_start_date) payload.membership_start_date = membership_start_date;
+      if (showMembershipDates && membership_end_date) payload.membership_end_date = membership_end_date;
       const created = await createUser(payload);
       onCreated(created);
     } catch (err) {
@@ -294,8 +286,7 @@ export default function AddUserModal({ canCreateStaff, onClose, onCreated }) {
           </label>
         </div>
 
-        {/* A membership window is a member concept — staff don't have one. */}
-        {isMember && (
+        {showMembershipDates && (
           <div className="field-row">
             <label className="field">
               <span className="label">شروع عضویت</span>

@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 
 import { getMove } from "../../api/moves.js";
+import useAuthenticatedMediaUrl from "../../hooks/useAuthenticatedMediaUrl.js";
 import Modal from "../common/Modal.jsx";
 import { CATEGORY_LABELS, DIFFICULTY_LABELS } from "../../constants/moveOptions.js";
 
@@ -11,12 +12,23 @@ const DIFFICULTY_VARIANT = {
 };
 
 function MediaItem({ item }) {
+  const { url, hasFailed } = useAuthenticatedMediaUrl(item.file);
+  if (item.file && !url) {
+    return (
+      <li className="move-media-item">
+        <p className={hasFailed ? "error-text" : "muted"}>
+          {hasFailed ? "بارگذاری فایل با مشکل مواجه شد." : "در حال بارگذاری فایل…"}
+        </p>
+        {item.caption && <span className="muted move-media-caption">{item.caption}</span>}
+      </li>
+    );
+  }
   // Uploaded files split only on video vs not — a GIF is an image as far
   // as an <img> is concerned, and that's also what makes it animate.
   if (item.file && item.media_type === "video") {
     return (
       <li className="move-media-item">
-        <video className="move-media-video" src={item.file} controls />
+        <video className="move-media-video" src={url} controls />
         {item.caption && <span className="muted move-media-caption">{item.caption}</span>}
       </li>
     );
@@ -24,7 +36,7 @@ function MediaItem({ item }) {
   if (item.file) {
     return (
       <li className="move-media-item">
-        <img className="move-media-image" src={item.file} alt={item.caption || "تصویر حرکت"} />
+        <img className="move-media-image" src={url} alt={item.caption || "تصویر حرکت"} />
         {item.caption && <span className="muted move-media-caption">{item.caption}</span>}
       </li>
     );

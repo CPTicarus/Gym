@@ -15,11 +15,12 @@ from PIL import Image
 from rest_framework import status
 from rest_framework.test import APITestCase
 
+from apps.branding.models import GymBranding
 from apps.diet.models import DietAssignment, DietPlan
 from apps.supplements.models import SupplementAssignment, SupplementPlan
 from apps.workouts.models import WorkoutAssignment, WorkoutDay, WorkoutPlan, WorkoutSession
 
-from .models import BodyPhoto, User
+from .models import BodyMeasurement, BodyPhoto, User
 from .throttling import RegisterRateThrottle
 
 
@@ -231,6 +232,16 @@ class ExtendMembershipTests(APITestCase):
         self._set(self.today - timedelta(days=30), self.today)
         self.assertEqual(self._extend().data["membership_end_date"], str(self.today + timedelta(days=30)))
 
+    def test_scheduled_membership_extends_without_starting_early(self):
+        start = self.today + timedelta(days=5)
+        end = self.today + timedelta(days=35)
+        self._set(start, end)
+
+        data = self._extend().data
+        self.assertEqual(data["membership_start_date"], str(start))
+        self.assertEqual(data["membership_end_date"], str(end + timedelta(days=30)))
+        self.assertFalse(data["is_membership_active"])
+
     def test_lapsed_membership_starts_again_from_today(self):
         self._set(self.today - timedelta(days=90), self.today - timedelta(days=45))
         data = self._extend().data
@@ -283,9 +294,11 @@ SIGNUP = {
 
 @override_settings(MEMBER_SIGNUP="staff")
 class StaffManagedGymTests(APITestCase):
-    """The default: the front desk makes every member account, and nothing
-    is ever locked. Sign-up used to be open here regardless — now it isn't."""
+    @classmethod
+    def setUpTestData(cls):
+        GymBranding.objects.create(pk=1, self_signup_enabled=False)
 
+    @override_settings(MEMBER_SIGNUP="self")
     def test_sign_up_is_closed(self):
         response = self.client.post("/api/auth/register/", SIGNUP, format="json")
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
@@ -302,20 +315,23 @@ class StaffManagedGymTests(APITestCase):
     def test_the_app_is_told_which_workflow_this_is(self):
         response = self.client.get("/api/config/")
         self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertIs(response.data["self_signup_enabled"], False)
         self.assertEqual(response.data["member_signup"], "staff")
 
-    def test_a_member_without_a_membership_still_sees_their_plans(self):
+    def test_a_member_without_membership_only_sees_an_assignment_summary(self):
         member = make_user(User.Role.MEMBER, "member")
         WorkoutAssignment.objects.create(plan=WorkoutPlan.objects.create(name="Push"), user=member)
         self.client.force_authenticate(member)
         response = self.client.get("/api/my-workout-plans/")
         self.assertEqual(response.status_code, status.HTTP_200_OK)
-        self.assertEqual(len(response.data["results"]), 1)
+        row, = response.data["results"]
+        self.assertEqual(row["access_status"], "membership_payment_required")
+        self.assertEqual(set(row["plan_detail"]), {"id", "name"})
         me = self.client.get("/api/auth/me/").data
-        self.assertEqual((me["plans_locked"], me["plan_ready"]), (False, None))
+        self.assertEqual((me["is_membership_active"], me["plan_ready"]), (False, True))
 
 
-@override_settings(MEMBER_SIGNUP="self")
+@override_settings(MEMBER_SIGNUP="staff")
 class SelfSignupTests(APITestCase):
     def setUp(self):
         cache.clear()  # the sign-up throttle counts in the cache
@@ -323,11 +339,14 @@ class SelfSignupTests(APITestCase):
     def _signup(self, **changes):
         return self.client.post("/api/auth/register/", {**SIGNUP, **changes}, format="json")
 
-    def test_signing_up_makes_a_member_who_can_sign_in(self):
+    def test_signing_up_without_any_available_trainers_makes_a_member_who_can_sign_in(self):
+        self.assertEqual(self.client.get("/api/auth/signup-trainers/").data, [])
         response = self._signup()
         self.assertEqual(response.status_code, status.HTTP_201_CREATED)
         self.assertNotIn("password", response.data)
-        self.assertEqual(User.objects.get(username="newbie").role, User.Role.MEMBER)
+        member = User.objects.get(username="newbie")
+        self.assertEqual(member.role, User.Role.MEMBER)
+        self.assertIsNone(member.trainer_id)
         login = self.client.post("/api/auth/login/", {"username": "newbie", "password": "4821"})
         self.assertEqual(login.status_code, status.HTTP_200_OK)
 
@@ -397,20 +416,279 @@ class SelfSignupTests(APITestCase):
         self.assertEqual(codes, {status.HTTP_400_BAD_REQUEST})
         self.assertEqual(self._signup().status_code, status.HTTP_429_TOO_MANY_REQUESTS)
 
-    def test_the_app_is_told_which_workflow_this_is(self):
-        self.assertEqual(self.client.get("/api/config/").data["member_signup"], "self")
+    def test_public_config_shows_the_fresh_install_policy(self):
+        config = self.client.get("/api/config/").data
+        self.assertIs(config["self_signup_enabled"], True)
+        self.assertIs(config["member_chooses_trainer"], True)
+        self.assertEqual(config["member_signup"], "self")
+
+    def test_signup_and_trainer_directory_follow_both_saved_switches(self):
+        policy = GymBranding.objects.create(pk=1)
+        for signup_enabled in (False, True):
+            for trainer_choice in (False, True):
+                with self.subTest(signup_enabled=signup_enabled, trainer_choice=trainer_choice):
+                    policy.self_signup_enabled = signup_enabled
+                    policy.member_chooses_trainer = trainer_choice
+                    policy.save(update_fields=["self_signup_enabled", "member_chooses_trainer"])
+                    directory = self.client.get("/api/auth/signup-trainers/")
+                    expected_directory = status.HTTP_200_OK if signup_enabled and trainer_choice else status.HTTP_403_FORBIDDEN
+                    self.assertEqual(directory.status_code, expected_directory)
+
+                    suffix = int(trainer_choice)
+                    username = f"signup-choice-{suffix}"
+                    response = self._signup(username=username, national_id=f"001234567{suffix}")
+                    expected_signup = status.HTTP_201_CREATED if signup_enabled else status.HTTP_403_FORBIDDEN
+                    self.assertEqual(response.status_code, expected_signup)
+                    self.assertEqual(User.objects.filter(username=username).exists(), signup_enabled)
+
+    def test_stale_trainer_choice_is_rejected_without_changing_assignments(self):
+        trainer = make_user(User.Role.TRAINER, "trainer")
+        assigned = make_user(User.Role.MEMBER, "assigned")
+        assigned.trainer = trainer
+        assigned.save(update_fields=["trainer"])
+        policy = GymBranding.objects.create(pk=1)
+        self.assertEqual(self.client.get("/api/auth/signup-trainers/").data[0]["id"], trainer.pk)
+
+        policy.member_chooses_trainer = False
+        policy.save(update_fields=["member_chooses_trainer"])
+        for stale_choice in (trainer.pk, ""):
+            with self.subTest(stale_choice=stale_choice):
+                stale_signup = self._signup(trainer_id=stale_choice)
+                self.assertEqual(stale_signup.status_code, status.HTTP_400_BAD_REQUEST)
+                self.assertIn("trainer_id", stale_signup.data)
+        self.assertFalse(User.objects.filter(username=SIGNUP["username"]).exists())
+        self.assertIs(self.client.get("/api/config/").data["member_chooses_trainer"], False)
+        self.assertEqual(self.client.get("/api/auth/signup-trainers/").status_code, status.HTTP_403_FORBIDDEN)
+
+        self.assertEqual(self._signup(trainer_id=None).status_code, status.HTTP_201_CREATED)
+        self.assertIsNone(User.objects.get(username=SIGNUP["username"]).trainer_id)
+        assigned.refresh_from_db()
+        self.assertEqual(assigned.trainer_id, trainer.pk)
 
 
-@override_settings(MEMBER_SIGNUP="self")
+class StaffIntakeTests(APITestCase):
+    @classmethod
+    def setUpTestData(cls):
+        GymBranding.objects.create(pk=1, self_signup_enabled=False, member_chooses_trainer=False)
+        cls.admin = make_user(User.Role.ADMIN, "admin")
+        cls.trainer = make_user(User.Role.TRAINER, "trainer")
+        cls.accounting = make_user(User.Role.ACCOUNTING, "accounting")
+
+    def _create(self, **changes):
+        payload = {key: value for key, value in SIGNUP.items() if key != "password_confirm"}
+        return self.client.post("/api/users/", {**payload, **changes}, format="json")
+
+    def test_admin_can_create_members_with_membership_dates_and_assign_a_trainer(self):
+        self.client.force_authenticate(self.admin)
+        start = timezone.localdate()
+        end = start + timedelta(days=30)
+        response = self._create(membership_start_date=str(start), membership_end_date=str(end))
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        member = User.objects.get(username=SIGNUP["username"])
+        self.assertEqual((member.membership_start_date, member.membership_end_date), (start, end))
+        assigned = self.client.patch(f"/api/users/{member.pk}/", {"trainer_id": self.trainer.pk}, format="json")
+        self.assertEqual(assigned.status_code, status.HTTP_200_OK)
+        self.assertEqual(assigned.data["trainer"]["id"], self.trainer.pk)
+
+    def test_trainer_can_create_a_member_and_claim_them_from_the_queue(self):
+        self.client.force_authenticate(self.trainer)
+        response = self._create(trainer_id=self.trainer.pk)
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        member = User.objects.get(username=SIGNUP["username"])
+        self.assertEqual(member.role, User.Role.MEMBER)
+        self.assertIsNone(member.trainer_id)
+        self.assertIsNone(member.membership_start_date)
+        self.assertIsNone(member.membership_end_date)
+        queue = self.client.get("/api/users/unassigned-members/").data["results"]
+        self.assertEqual([entry["id"] for entry in queue], [member.pk])
+        member_url = f"/api/users/{member.pk}/"
+        self.assertEqual(self.client.post(f"{member_url}claim/").status_code, status.HTTP_204_NO_CONTENT)
+        self.assertEqual(self.client.patch(member_url, {"first_name": "New"}).status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(self.client.post(f"{member_url}set-password/").status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(self.client.post(f"{member_url}extend-membership/").status_code, status.HTTP_403_FORBIDDEN)
+        member.refresh_from_db()
+        self.assertEqual(member.trainer_id, self.trainer.pk)
+
+        self.client.force_authenticate(self.accounting)
+        self.assertEqual(self.client.post(f"{member_url}extend-membership/").status_code, status.HTTP_200_OK)
+
+    def test_trainer_cannot_submit_membership_dates(self):
+        self.client.force_authenticate(self.trainer)
+        today = str(timezone.localdate())
+        for field in ("membership_start_date", "membership_end_date"):
+            for value in (today, None, ""):
+                with self.subTest(field=field, value=value):
+                    response = self._create(**{field: value})
+                    self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+                    self.assertIn(field, response.data)
+        self.assertFalse(User.objects.filter(username=SIGNUP["username"]).exists())
+
+    def test_only_admin_can_create_staff_on_either_intake_route(self):
+        staff = {
+            "role": User.Role.TRAINER,
+            "password": "Training-team-673!",
+            "username": "new-trainer",
+        }
+        staff_payload = {
+            field: SIGNUP[field] for field in ("first_name", "last_name", "national_id", "phone_number")
+        }
+        self.client.force_authenticate(self.trainer)
+        for role in (User.Role.TRAINER, User.Role.ADMIN, User.Role.ACCOUNTING):
+            with self.subTest(role=role):
+                response = self._create(**{**staff, "role": role})
+                self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+        response = self.client.post("/api/auth/staff/", {**staff_payload, **staff}, format="json")
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertFalse(User.objects.filter(username=staff["username"]).exists())
+
+        self.client.force_authenticate(self.admin)
+        self.assertEqual(self._create(**staff).status_code, status.HTTP_201_CREATED)
+        self.assertEqual(User.objects.get(username=staff["username"]).role, User.Role.TRAINER)
+        other_staff = {**staff_payload, **staff, "username": "new-accountant", "national_id": "0012345699", "role": User.Role.ACCOUNTING}
+        response = self.client.post("/api/auth/staff/", other_staff, format="json")
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(User.objects.get(username="new-accountant").role, User.Role.ACCOUNTING)
+
+    def test_accounting_cannot_create_accounts(self):
+        self.client.force_authenticate(self.accounting)
+        self.assertEqual(self._create().status_code, status.HTTP_403_FORBIDDEN)
+        self.assertFalse(User.objects.filter(username=SIGNUP["username"]).exists())
+
+
+class MemberHomeAccessTests(APITestCase):
+    def test_me_reports_the_current_member_access_policy(self):
+        member = make_user(User.Role.MEMBER, "member")
+        self.client.force_authenticate(member)
+        self.assertIs(self.client.get("/api/auth/me/").data["member_access_locked"], False)
+
+        GymBranding.objects.create(pk=1, allow_unpaid_feature_access=False)
+        self.assertIs(self.client.get("/api/auth/me/").data["member_access_locked"], True)
+
+        today = timezone.localdate()
+        User.objects.filter(pk=member.pk).update(
+            membership_start_date=today,
+            membership_end_date=today + timedelta(days=30),
+        )
+        member.refresh_from_db()
+        self.assertIs(self.client.get("/api/auth/me/").data["member_access_locked"], False)
+
+        self.client.force_authenticate(make_user(User.Role.TRAINER, "trainer"))
+        self.assertIs(self.client.get("/api/auth/me/").data["member_access_locked"], False)
+
+
+    def test_membership_start_and_end_are_inclusive(self):
+        member = make_user(User.Role.MEMBER, "member")
+        self.client.force_authenticate(member)
+        GymBranding.objects.create(pk=1, allow_unpaid_feature_access=False)
+        today = timezone.localdate()
+        tomorrow = today + timedelta(days=1)
+        yesterday = today - timedelta(days=1)
+
+        for start, end, membership_status in (
+            (None, None, "inactive"),
+            (tomorrow, tomorrow, "scheduled"),
+            (yesterday, yesterday, "expired"),
+            (today, today, "active"),
+            (None, today, "active"),
+        ):
+            with self.subTest(start=start, end=end):
+                member.membership_start_date = start
+                member.membership_end_date = end
+                active = membership_status == "active"
+                profile = self.client.get("/api/auth/me/").data
+                self.assertEqual(profile["membership_status"], membership_status)
+                self.assertIs(profile["is_membership_active"], active)
+                self.assertIs(profile["member_access_locked"], not active)
+                self.assertEqual(self.client.get("/api/me/measurements/").status_code, 200)
+                response = self.client.get("/api/my-workout-sessions/")
+                self.assertEqual(response.status_code, 200 if active else 402)
+
+    def test_policy_change_keeps_settings_and_body_tracking_available(self):
+        cache.clear()
+        self.addCleanup(cache.clear)
+        member = make_user(User.Role.MEMBER, "member-policy")
+        member.height_cm = 172
+        member.save(update_fields=["height_cm"])
+        BodyMeasurement.objects.create(user=member, weight_kg=72)
+        login = self.client.post(
+            "/api/auth/login/",
+            {"username": member.username, "password": "pass-1234-long"},
+        )
+        self.assertEqual(login.status_code, status.HTTP_200_OK)
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {login.data['access']}")
+        self.assertEqual(self.client.get("/api/my-workout-sessions/").status_code, status.HTTP_200_OK)
+        self.assertEqual(self.client.get("/api/auth/me/").data["latest_weight_kg"], 72)
+
+        GymBranding.objects.create(pk=1, self_signup_enabled=False, allow_unpaid_feature_access=False)
+        for url in (
+            "/api/my-workout-sessions/",
+            "/api/my-workout-plans/",
+            "/api/my-diet-plans/",
+            "/api/my-supplement-plans/",
+        ):
+            with self.subTest(url=url):
+                denied = self.client.get(url)
+                self.assertEqual(denied.status_code, status.HTTP_402_PAYMENT_REQUIRED)
+                self.assertEqual(denied.data["code"], "membership_payment_required")
+
+        profile = self.client.get("/api/auth/me/")
+        self.assertEqual(profile.status_code, status.HTTP_200_OK)
+        self.assertIn("no-store", profile["Cache-Control"])
+        self.assertIs(profile.data["member_access_locked"], True)
+        self.assertEqual(profile.data["latest_weight_kg"], 72)
+        self.assertEqual(profile.data["height_cm"], 172)
+        self.assertIs(profile.data["plan_ready"], False)
+
+        plan = WorkoutPlan.objects.create(name="Ready for this member")
+        WorkoutAssignment.objects.create(user=member, plan=plan)
+
+        height = self.client.patch("/api/auth/me/", {"height_cm": 175})
+        self.assertEqual(height.status_code, status.HTTP_200_OK)
+        self.assertEqual(height.data["height_cm"], 175)
+        self.assertEqual(height.data["bmi"], 23.5)
+        self.assertIs(height.data["plan_ready"], True)
+        denied = self.client.get("/api/my-workout-plans/")
+        self.assertEqual(denied.status_code, status.HTTP_402_PAYMENT_REQUIRED)
+        self.assertEqual(set(denied.data), {"detail", "code"})
+
+        member.refresh_from_db()
+        self.assertEqual(member.height_cm, 175)
+
+        with tempfile.TemporaryDirectory() as media, override_settings(MEDIA_ROOT=media):
+            updated = self.client.patch(
+                "/api/auth/me/",
+                {"first_name": "Updated", "profile_picture": png()},
+                format="multipart",
+            )
+            self.assertEqual(updated.status_code, status.HTTP_200_OK)
+            self.assertEqual(updated.data["first_name"], "Updated")
+            self.assertIn("/media/profiles/", updated.data["profile_picture"])
+
+        changed = self.client.post(
+            "/api/auth/change-password/",
+            {"current_password": "pass-1234-long", "password": "9827"},
+        )
+        self.assertEqual(changed.status_code, status.HTTP_204_NO_CONTENT)
+        refreshed = self.client.post("/api/auth/refresh/", {"refresh": login.data["refresh"]})
+        self.assertEqual(refreshed.status_code, status.HTTP_200_OK)
+
+        desk = make_user(User.Role.ACCOUNTING, "policy-desk")
+        self.client.force_authenticate(desk)
+        renewed = self.client.post(f"/api/users/{member.pk}/extend-membership/")
+        self.assertEqual(renewed.status_code, status.HTTP_200_OK)
+        self.client.force_authenticate(None)
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {refreshed.data['access']}")
+        self.assertIs(self.client.get("/api/auth/me/").data["member_access_locked"], False)
+        self.assertEqual(self.client.get("/api/my-workout-sessions/").status_code, status.HTTP_200_OK)
+
+
 class PlanLockTests(APITestCase):
-    """In a self sign-up gym a member sees none of their plans until they've
-    paid — which, until there's a payment gateway, means an active
-    membership."""
+    """An active monthly membership is required for assigned plan content."""
 
     PLAN_ENDPOINTS = ["/api/my-workout-plans/", "/api/my-diet-plans/", "/api/my-supplement-plans/"]
 
     def setUp(self):
-        self.today = timezone.now().date()
+        self.today = timezone.localdate()
         self.member = make_user(User.Role.MEMBER, "member")
         workout = WorkoutPlan.objects.create(name="Push")
         WorkoutDay.objects.create(plan=workout, name="Chest")
@@ -432,23 +710,27 @@ class PlanLockTests(APITestCase):
 
     def _me(self):
         data = self.client.get("/api/auth/me/").data
-        return data["plans_locked"], data["plan_ready"]
+        return data["is_membership_active"], data["plan_ready"]
 
-    def test_before_paying_no_plan_comes_back(self):
+    def test_before_paying_only_plan_summaries_come_back(self):
         for url in self.PLAN_ENDPOINTS:
             response = self.client.get(url)
-            self.assertEqual(response.status_code, status.HTTP_402_PAYMENT_REQUIRED, url)
-            self.assertNotIn("results", response.data)
-        self.assertEqual(self._finish_day().status_code, status.HTTP_402_PAYMENT_REQUIRED)
+            self.assertEqual(response.status_code, status.HTTP_200_OK, url)
+            row, = response.data["results"]
+            self.assertEqual(row["access_status"], "membership_payment_required")
+            self.assertEqual(set(row["plan_detail"]), {"id", "name"})
+        denied = self._finish_day()
+        self.assertEqual(denied.status_code, status.HTTP_402_PAYMENT_REQUIRED)
+        self.assertEqual(denied.data["code"], "membership_payment_required")
         self.assertFalse(WorkoutSession.objects.exists())
 
     def test_the_member_is_told_whether_a_plan_is_waiting(self):
-        self.assertEqual(self._me(), (True, True))
+        self.assertEqual(self._me(), (False, True))
         WorkoutAssignment.objects.update(status="completed")
         DietAssignment.objects.all().delete()
-        self.assertEqual(self._me(), (True, True))  # the supplement protocol is still waiting
+        self.assertEqual(self._me(), (False, True))  # the supplement protocol is still waiting
         SupplementAssignment.objects.all().delete()
-        self.assertEqual(self._me(), (True, False))  # a finished plan isn't a ready one
+        self.assertEqual(self._me(), (False, False))  # a finished plan isn't a ready one
 
     def test_paying_opens_every_plan(self):
         self._membership(self.today, self.today + timedelta(days=30))
@@ -457,22 +739,23 @@ class PlanLockTests(APITestCase):
             self.assertEqual(response.status_code, status.HTTP_200_OK, url)
             self.assertEqual(len(response.data["results"]), 1, url)
         self.assertEqual(self._finish_day().status_code, status.HTTP_200_OK)
-        self.assertEqual(self._me(), (False, None))
+        self.assertEqual(self._me(), (True, None))
 
     def test_the_desk_recording_a_payment_opens_them(self):
         # Today's way of recording a payment: "+30 days" on the member's page.
         self.client.force_authenticate(make_user(User.Role.ACCOUNTING, "desk"))
         extended = self.client.post(f"/api/users/{self.member.pk}/extend-membership/")
-        self.assertFalse(extended.data["plans_locked"])
+        self.assertTrue(extended.data["is_membership_active"])
         self.member.refresh_from_db()
         self.client.force_authenticate(self.member)
         self.assertEqual(self.client.get("/api/my-workout-plans/").status_code, status.HTTP_200_OK)
 
     def test_they_lock_again_when_the_membership_lapses(self):
         self._membership(self.today - timedelta(days=60), self.today - timedelta(days=1))
-        self.assertEqual(self.client.get("/api/my-workout-plans/").status_code, 402)
+        self.assertEqual(self.client.get("/api/my-workout-plans/").data["results"][0]["access_status"],
+                         "membership_payment_required")
         self._membership(self.today - timedelta(days=30), self.today)  # the last day still counts
-        self.assertEqual(self.client.get("/api/my-workout-plans/").status_code, 200)
+        self.assertEqual(self.client.get("/api/my-workout-plans/").data["results"][0]["access_status"], "available")
 
     def test_the_rest_of_the_member_side_stays_open(self):
         # Measurements are what the trainer writes the plan from, and past
@@ -488,7 +771,7 @@ class PlanLockTests(APITestCase):
         self.assertEqual(self._me(), (False, None))
         plan = self.client.get(f"/api/workout-plans/{self.assignment.plan_id}/")
         self.assertEqual(plan.status_code, status.HTTP_200_OK)
-        self.assertTrue(self.client.get(f"/api/users/{self.member.pk}/").data["plans_locked"])
+        self.assertFalse(self.client.get(f"/api/users/{self.member.pk}/").data["is_membership_active"])
 
 
 class WaitingForPlanTests(APITestCase):
@@ -510,8 +793,13 @@ class WaitingForPlanTests(APITestCase):
     def _usernames(self, **params):
         return [u["username"] for u in self.client.get("/api/users/", params).data["results"]]
 
-    def test_members_without_an_active_plan_longest_waiting_first(self):
-        self.assertEqual(self._usernames(waiting_for_plan="true"), ["first", "second"])
+    def test_members_without_an_active_plan_longest_waiting_first_in_either_signup_mode(self):
+        policy = GymBranding.objects.create(pk=1)
+        for signup_enabled in (False, True):
+            with self.subTest(signup_enabled=signup_enabled):
+                policy.self_signup_enabled = signup_enabled
+                policy.save(update_fields=["self_signup_enabled"])
+                self.assertEqual(self._usernames(waiting_for_plan="true"), ["first", "second"])
 
     def test_staff_never_queue_even_in_the_admins_view(self):
         self.client.force_authenticate(make_user(User.Role.ADMIN, "boss"))

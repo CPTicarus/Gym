@@ -23,8 +23,7 @@ router.register("users", UserViewSet, basename="user")
 router.register("me/measurements", BodyMeasurementViewSet, basename="measurement")
 router.register("me/health-conditions", HealthConditionViewSet, basename="health-condition")
 router.register("me/body-photos", BodyPhotoViewSet, basename="body-photo")
-# Gym-wide "here is what a good shot looks like" — readable by any member,
-# writable by trainers and admins.
+# Gym-wide pose examples for signed-in users, writable by trainers and admins.
 router.register("body-photo-examples", BodyPhotoExampleViewSet, basename="body-photo-example")
 
 urlpatterns = [

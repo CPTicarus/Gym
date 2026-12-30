@@ -1,8 +1,14 @@
 from django.db.models import Q
 from django_filters.rest_framework import DjangoFilterBackend
 from rest_framework import viewsets
+from rest_framework.authentication import SessionAuthentication
+from rest_framework.decorators import action
 from rest_framework.filters import SearchFilter
 from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
+from rest_framework_simplejwt.authentication import JWTAuthentication
+
+from apps.accounts.permissions import MemberAccessAllowed
+from apps.protected_media import protected_media_response
 
 from .models import Post
 from .permissions import IsAuthorOrAdminOrReadOnly
@@ -22,7 +28,7 @@ class PostViewSet(viewsets.ModelViewSet):
       ?search=protein
     """
 
-    permission_classes = [IsAuthorOrAdminOrReadOnly]
+    permission_classes = [IsAuthorOrAdminOrReadOnly, MemberAccessAllowed]
     # Posts can carry a cover image, so the write form may arrive as
     # multipart; without a cover it's plain JSON.
     parser_classes = [MultiPartParser, FormParser, JSONParser]
@@ -44,6 +50,10 @@ class PostViewSet(viewsets.ModelViewSet):
 
     def get_serializer_class(self):
         return PostListSerializer if self.action == "list" else PostSerializer
+
+    @action(detail=True, authentication_classes=[JWTAuthentication, SessionAuthentication])
+    def cover(self, request, pk=None):
+        return protected_media_response(request, self.get_object().cover_image)
 
     def perform_create(self, serializer):
         serializer.save(author=self.request.user)

@@ -5,7 +5,7 @@ from rest_framework.views import APIView
 from apps.accounts.permissions import IsAdmin
 
 from .models import GymBranding
-from .serializers import BrandingSerializer, ChatMediaSettingsSerializer
+from .serializers import BrandingSerializer, ChatMediaSettingsSerializer, MembershipPolicySerializer
 
 
 class BrandingView(APIView):
@@ -41,3 +41,20 @@ class ChatMediaSettingsView(APIView):
         serializer.is_valid(raise_exception=True)
         settings, _ = GymBranding.objects.update_or_create(pk=1, defaults=serializer.validated_data)
         return Response(settings.chat_media)
+
+
+class MembershipPolicyView(APIView):
+    permission_classes = [IsAdmin]
+
+    def get(self, request):
+        return Response(MembershipPolicySerializer(GymBranding.current()).data)
+
+    def patch(self, request):
+        serializer = MembershipPolicySerializer(data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        changes = serializer.validated_data
+        if changes:
+            policy, _ = GymBranding.objects.update_or_create(pk=1, defaults=changes)
+        else:
+            policy = GymBranding.current()
+        return Response(MembershipPolicySerializer(policy).data)

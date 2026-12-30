@@ -2,6 +2,8 @@ import { useState } from "react";
 
 import { ASSIGNMENT_STATUS_LABELS, assignmentBadgeClass } from "../../constants/planOptions.js";
 import { formatDate } from "../../utils/format.js";
+import { hasPlanContent } from "../../utils/planAccess.js";
+import { AssignmentAccessDetails } from "./PlanAccessNotice.jsx";
 
 /**
  * A member's own paused/completed plan assignments — collapsed by default
@@ -32,14 +34,17 @@ export default function PlanHistoryList({ assignments, goalLabels }) {
         <ul className="assignment-list">
           {assignments.map((a) => {
             const plan = a.plan_detail;
-            if (!plan) return null;
+            const goal = hasPlanContent(a)
+              ? (goalLabels[plan.goal] ?? plan.goal) || "بدون هدف مشخص"
+              : null;
             return (
               <li key={a.id} className="assignment-row">
                 <div className="assignment-row-main">
-                  <span className="assignment-name">{plan.name}</span>
+                  <span className="assignment-name">{plan?.name || "برنامه واگذارشده"}</span>
                   <span className="muted assignment-meta">
-                    {plan.goal ? goalLabels[plan.goal] ?? plan.goal : "بدون هدف مشخص"} • {formatDate(a.assigned_at)}
+                    {goal && <>{goal} • </>}{formatDate(a.assigned_at)}
                   </span>
+                  <AssignmentAccessDetails assignment={a} />
                 </div>
                 <span className={assignmentBadgeClass(a.status)}>
                   {ASSIGNMENT_STATUS_LABELS[a.status] ?? a.status}

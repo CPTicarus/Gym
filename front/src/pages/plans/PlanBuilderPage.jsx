@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 
+import { fetchAllAssignmentPages } from "../../api/planAssignments.js";
+
 import { fetchAllMoves } from "../../api/moves.js";
 import {
   addDailyExercise,
@@ -62,8 +64,7 @@ export default function PlanBuilderPage() {
   }, [planId]);
 
   const loadAssignments = useCallback(async () => {
-    const data = await listWorkoutAssignments({ plan: planId });
-    setAssignments(data.results ?? data);
+    setAssignments(await fetchAllAssignmentPages(listWorkoutAssignments, { plan: planId }));
   }, [planId]);
 
   useEffect(() => {
@@ -113,23 +114,19 @@ export default function PlanBuilderPage() {
     }
   }
 
-  async function handleAssign(userId) {
-    const result = await assignWorkoutPlan(planId, userId);
+  async function handleAssign(userId, quote) {
+    const result = await assignWorkoutPlan(planId, userId, quote);
     setToast(
       result.previous_plan_archived
         ? `برنامه اختصاص داده شد؛ برنامه قبلی این عضو («${result.previous_plan_archived}») به‌عنوان آرشیو ثبت شد.`
         : "برنامه با موفقیت اختصاص داده شد."
     );
     setBmiWarning(formatBmiWarning(result.bmi_warning));
-    await loadAssignments();
+    await loadAssignments().catch(() => setError("اختصاص ثبت شد، اما تازه‌سازی فهرست اختصاص‌ها با مشکل مواجه شد."));
   }
 
   async function handleDeletePlan() {
-    const activeCount = assignments?.length ?? 0;
-    const warning =
-      activeCount > 0
-        ? `این برنامه به ${activeCount} عضو اختصاص داده شده. با حذف برنامه، این اختصاص‌ها هم حذف می‌شوند.\n\nبرنامه «${plan.name}» برای همیشه حذف شود؟`
-        : `برنامه «${plan.name}» برای همیشه حذف شود؟ این کار قابل بازگشت نیست.`;
+    const warning = `برنامه «${plan.name}» از فهرست برنامه‌ها برداشته شود؟ اختصاص‌های موجود به بایگانی منتقل می‌شوند و سابقه پرداخت باقی می‌ماند.`;
     if (!window.confirm(warning)) return;
     setIsDeleting(true);
     try {
@@ -318,6 +315,10 @@ export default function PlanBuilderPage() {
         <h2 className="plan-section-title">اختصاص داده شده به</h2>
         <PlanAssignments
           assignments={assignments}
+          kind="workout"
+          onChanged={(updated) => setAssignments((current) =>
+            current.map((assignment) => assignment.id === updated.id ? { ...assignment, ...updated } : assignment)
+          )}
           onStatusChange={async (a, status) => {
             await updateWorkoutAssignment(a.id, { status });
             await loadAssignments();

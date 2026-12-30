@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 
+import { fetchAllAssignmentPages } from "../../api/planAssignments.js";
+
 import {
   addSupplementItem,
   assignSupplementPlan,
@@ -40,8 +42,7 @@ export default function SupplementBuilderPage() {
   const [isDeleting, setIsDeleting] = useState(false);
 
   const loadAssignments = useCallback(async () => {
-    const data = await listSupplementAssignments({ plan: planId });
-    setAssignments(data.results ?? data);
+    setAssignments(await fetchAllAssignmentPages(listSupplementAssignments, { plan: planId }));
   }, [planId]);
 
   useEffect(() => {
@@ -93,9 +94,9 @@ export default function SupplementBuilderPage() {
     }
   }
 
-  async function handleAssign(userId) {
-    const result = await assignSupplementPlan(planId, userId);
-    await loadAssignments();
+  async function handleAssign(userId, quote) {
+    const result = await assignSupplementPlan(planId, userId, quote);
+    await loadAssignments().catch(() => setError("اختصاص ثبت شد، اما تازه‌سازی فهرست اختصاص‌ها با مشکل مواجه شد."));
     setIsAssignOpen(false);
     // Assigning replaces whatever the member was on, so say which one went.
     setToast(
@@ -106,11 +107,7 @@ export default function SupplementBuilderPage() {
   }
 
   async function handleDeletePlan() {
-    const count = assignments?.length ?? 0;
-    const warning =
-      count > 0
-        ? `این برنامه به ${count} عضو اختصاص داده شده. با حذف برنامه، این اختصاص‌ها هم حذف می‌شوند.\n\nبرنامه «${plan.name}» برای همیشه حذف شود؟`
-        : `برنامه «${plan.name}» برای همیشه حذف شود؟ این کار قابل بازگشت نیست.`;
+    const warning = `برنامه «${plan.name}» از فهرست برنامه‌ها برداشته شود؟ اختصاص‌های موجود به بایگانی منتقل می‌شوند و سابقه پرداخت باقی می‌ماند.`;
     if (!window.confirm(warning)) return;
     setIsDeleting(true);
     try {
@@ -193,6 +190,10 @@ export default function SupplementBuilderPage() {
         <h2 className="plan-section-title">اختصاص داده شده به</h2>
         <PlanAssignments
           assignments={assignments}
+          kind="supplement"
+          onChanged={(updated) => setAssignments((current) =>
+            current.map((assignment) => assignment.id === updated.id ? { ...assignment, ...updated } : assignment)
+          )}
           onStatusChange={async (assignment, status) => {
             await updateSupplementAssignment(assignment.id, { status });
             await loadAssignments();

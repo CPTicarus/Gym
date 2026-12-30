@@ -25,8 +25,8 @@ export async function deleteDietPlan(planId) {
   await axiosClient.delete(`/diet-plans/${planId}/`);
 }
 
-export async function assignDietPlan(planId, userId) {
-  const { data } = await axiosClient.post(`/diet-plans/${planId}/assign/`, { user: userId });
+export async function assignDietPlan(planId, userId, quote = {}) {
+  const { data } = await axiosClient.post(`/diet-plans/${planId}/assign/`, { user: userId, ...quote });
   return data;
 }
 
@@ -74,8 +74,8 @@ export async function deleteAllowedFood(planId, entryId) {
 }
 
 // ---- Member-facing ----
-export async function listMyDietPlans(params = {}) {
-  const { data } = await axiosClient.get("/my-diet-plans/", { params });
+export async function listMyDietPlans(params = {}, signal) {
+  const { data } = await axiosClient.get("/my-diet-plans/", { params, signal });
   return data;
 }
 

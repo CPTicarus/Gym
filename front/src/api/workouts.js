@@ -25,8 +25,8 @@ export async function deleteWorkoutPlan(planId) {
   await axiosClient.delete(`/workout-plans/${planId}/`);
 }
 
-export async function assignWorkoutPlan(planId, userId) {
-  const { data } = await axiosClient.post(`/workout-plans/${planId}/assign/`, { user: userId });
+export async function assignWorkoutPlan(planId, userId, quote = {}) {
+  const { data } = await axiosClient.post(`/workout-plans/${planId}/assign/`, { user: userId, ...quote });
   return data;
 }
 
@@ -112,8 +112,13 @@ export async function deleteDailyExercise(planId, exerciseId) {
 }
 
 // ---- Member-facing ----
-export async function listMyWorkoutPlans(params = {}) {
-  const { data } = await axiosClient.get("/my-workout-plans/", { params });
+export async function listMyWorkoutPlans(params = {}, signal) {
+  const { data } = await axiosClient.get("/my-workout-plans/", { params, signal });
+  return data;
+}
+
+export async function getMyWorkoutPlan(assignmentId, options = {}) {
+  const { data } = await axiosClient.get(`/my-workout-plans/${assignmentId}/`, options);
   return data;
 }
 

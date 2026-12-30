@@ -8,7 +8,9 @@ from rest_framework.generics import get_object_or_404
 from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
 from rest_framework.response import Response
 
+from apps.accounts.permissions import MemberAccessAllowed
 from apps.pagination import LibraryPagination
+from apps.protected_media import protected_media_response
 from apps.workouts.models import WorkoutPlan
 
 from .models import Move, MoveMedia, media_size_limits
@@ -31,7 +33,7 @@ class MoveViewSet(viewsets.ModelViewSet):
     """
 
     queryset = Move.objects.all().select_related("created_by").prefetch_related("media")
-    permission_classes = [IsTrainerOrAdminOrReadOnly]
+    permission_classes = [IsTrainerOrAdminOrReadOnly, MemberAccessAllowed]
     pagination_class = LibraryPagination
     filter_backends = [DjangoFilterBackend, SearchFilter]
     filterset_fields = ["category", "difficulty"]
@@ -88,7 +90,7 @@ class MoveMediaViewSet(viewsets.ModelViewSet):
     """
 
     serializer_class = MoveMediaSerializer
-    permission_classes = [IsTrainerOrAdminOrReadOnly]
+    permission_classes = [IsTrainerOrAdminOrReadOnly, MemberAccessAllowed]
     parser_classes = [MultiPartParser, FormParser, JSONParser]
 
     def get_queryset(self):
@@ -97,6 +99,9 @@ class MoveMediaViewSet(viewsets.ModelViewSet):
     def perform_create(self, serializer):
         move = get_object_or_404(Move, pk=self.kwargs["move_pk"])
         serializer.save(move=move)
+
+    def download_file(self, request, move_pk=None, pk=None):
+        return protected_media_response(request, self.get_object().file)
 
     @action(detail=False, methods=["post"])
     def reorder(self, request, move_pk=None):

@@ -12,8 +12,6 @@ from django.db.models.signals import post_delete
 from django.dispatch import receiver
 from django.utils import timezone
 
-from .signup import self_signup_enabled
-
 # Body photos are stored here instead of MEDIA_ROOT so that no static file
 # handler can serve them -- see PRIVATE_MEDIA_ROOT in settings/base.py and
 # BodyPhotoFileView, which is the only way to read one back.
@@ -128,42 +126,29 @@ class User(AbstractUser):
         return cls.objects.filter(role=cls.Role.TRAINER, is_active=True)
 
     @property
-    def is_membership_active(self):
-        if not self.membership_end_date:
-            return False
-        return self.membership_end_date >= timezone.now().date()
+    def membership_status(self):
+        today = timezone.localdate()
+        if self.membership_end_date is None:
+            return "inactive"
+        if self.membership_end_date < today:
+            return "expired"
+        if self.membership_start_date and self.membership_start_date > today:
+            return "scheduled"
+        return "active"
 
     @property
-    def plans_locked(self):
-        """Whether this member has to pay before they can see their plans.
-
-        Only ever true in a self sign-up gym (see apps/accounts/signup.py),
-        and there for any member whose membership isn't running: never
-        paid, or paid and since lapsed. Their plans still exist and can
-        still be assigned; the member endpoints just won't hand them over
-        (PlansUnlocked). A staff-managed gym takes payment at the front
-        desk and never locks anything, exactly as before.
-        """
-        return self_signup_enabled() and self.is_member and not self.is_membership_active
+    def is_membership_active(self):
+        return self.membership_status == "active"
 
     def extend_membership(self, days):
-        """Add `days` to the membership — the front desk's "they've paid for
-        another month".
-
-        While it's still running, the days go on after the current end
-        date, so paying a few days early doesn't cost the member those
-        days. Once it has lapsed (or was never set), counting from the old
-        end date would hand over fewer days than were paid for, so the new
-        stretch starts today — and so does the start date, since that's
-        when this membership begins. "Today" is the same date
-        is_membership_active compares against.
-        """
-        today = timezone.now().date()
-        if self.is_membership_active:
+        """Extend a current or scheduled membership, or start a new window."""
+        today = timezone.localdate()
+        next_start = max(today, self.membership_start_date or today)
+        if self.membership_end_date and self.membership_end_date >= next_start:
             self.membership_end_date += timedelta(days=days)
         else:
-            self.membership_start_date = today
-            self.membership_end_date = today + timedelta(days=days)
+            self.membership_start_date = next_start
+            self.membership_end_date = next_start + timedelta(days=days)
         self.save(update_fields=["membership_start_date", "membership_end_date", "updated_at"])
 
     # Small convenience properties so views/permissions/templates read
@@ -501,11 +486,8 @@ class BodyPhotoExample(models.Model):
     is what the unique constraint on `pose` enforces. Having none is a
     perfectly good state -- the slots simply sit empty, as they did before.
 
-    Stored in the same private tree as members' own photos. These are
-    posed deliberately for display, so they're readable by any signed-in
-    user rather than just staff -- but they're still a photograph of a
-    real person's body, and there's no reason for them to be fetchable by
-    anyone who never logged in.
+    Stored in the same private tree as members' own photos. Signed-in
+    users can view them through the example file endpoint.
     """
 
     # Main poses only -- an extra is whatever the member says it is, so

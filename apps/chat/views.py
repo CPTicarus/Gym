@@ -10,6 +10,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from apps.accounts.models import User
+from apps.accounts.permissions import MemberAccessAllowed
 from apps.branding.models import GymBranding
 
 from .models import ChatAttachment, ChatMessage, ChatReadState, delete_private_file
@@ -83,7 +84,7 @@ class IsChatParticipant(BasePermission):
 
 
 class ChatView(APIView):
-    permission_classes = [IsChatParticipant]
+    permission_classes = [IsChatParticipant, MemberAccessAllowed]
 
     def finalize_response(self, request, response, *args, **kwargs):
         response = super().finalize_response(request, response, *args, **kwargs)

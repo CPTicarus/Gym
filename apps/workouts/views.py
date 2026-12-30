@@ -7,8 +7,16 @@ from rest_framework.generics import get_object_or_404
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from apps.accounts.permissions import IsTrainerOrAdmin, PlansUnlocked
-from apps.plan_assignments import StaffPlanAssignmentViewSet
+from apps.accounts.models import User
+from apps.accounts.permissions import IsTrainerOrAdmin, MemberAccessAllowed
+from apps.plan_assignment_fees import RetirablePlanViewMixin
+from apps.plan_assignments import (
+    MemberPlanListView,
+    MemberPlanViewMixin,
+    PlanAccess,
+    StaffPlanAssignmentViewSet,
+    create_plan_assignment,
+)
 from apps.plan_copy import copy_name
 
 from .models import (
@@ -36,7 +44,7 @@ from .serializers import (
 )
 
 
-class WorkoutPlanViewSet(viewsets.ModelViewSet):
+class WorkoutPlanViewSet(RetirablePlanViewMixin, viewsets.ModelViewSet):
     """
     Trainer/admin-only management of workout plans. Members never hit this
     directly — they read their own plans via /api/my-workout-plans/.
@@ -156,18 +164,7 @@ class WorkoutPlanViewSet(viewsets.ModelViewSet):
     def assign(self, request, pk=None):
         plan = self.get_object()
         serializer = WorkoutAssignmentSerializer(data=request.data, context=self.get_serializer_context())
-        serializer.is_valid(raise_exception=True)
-
-        # A member has one active workout plan at a time (WorkoutAssignment.save
-        # enforces this by auto-completing the rest) — captured here just so
-        # the response can tell the caller a previous plan was archived.
-        replaced = WorkoutAssignment.objects.filter(
-            user=serializer.validated_data["user"], status=WorkoutAssignment.Status.ACTIVE
-        ).select_related("plan").first()
-
-        serializer.save(plan=plan, assigned_by=request.user)
-        data = dict(serializer.data)
-        data["previous_plan_archived"] = replaced.plan.name if replaced else None
+        data = create_plan_assignment(plan, serializer, request.user)
         data["bmi_warning"] = self._bmi_warning(plan, serializer.validated_data["user"])
         return Response(data, status=status.HTTP_201_CREATED)
 
@@ -195,10 +192,12 @@ class WarmupExerciseViewSet(viewsets.ModelViewSet):
     permission_classes = [IsTrainerOrAdmin]
 
     def get_queryset(self):
-        return WarmupExercise.objects.filter(plan_id=self.kwargs["plan_pk"]).select_related("move")
+        return WarmupExercise.objects.filter(
+            plan_id=self.kwargs["plan_pk"], plan__retired_at__isnull=True
+        ).select_related("move")
 
     def perform_create(self, serializer):
-        plan = get_object_or_404(WorkoutPlan, pk=self.kwargs["plan_pk"])
+        plan = get_object_or_404(WorkoutPlan, pk=self.kwargs["plan_pk"], retired_at__isnull=True)
         serializer.save(plan=plan)
 
 
@@ -208,12 +207,12 @@ class WorkoutDayViewSet(viewsets.ModelViewSet):
     permission_classes = [IsTrainerOrAdmin]
 
     def get_queryset(self):
-        return WorkoutDay.objects.filter(plan_id=self.kwargs["plan_pk"]).prefetch_related(
-            "exercises__move", "supersets"
-        )
+        return WorkoutDay.objects.filter(
+            plan_id=self.kwargs["plan_pk"], plan__retired_at__isnull=True
+        ).prefetch_related("exercises__move", "supersets")
 
     def perform_create(self, serializer):
-        plan = get_object_or_404(WorkoutPlan, pk=self.kwargs["plan_pk"])
+        plan = get_object_or_404(WorkoutPlan, pk=self.kwargs["plan_pk"], retired_at__isnull=True)
         serializer.save(plan=plan)
 
 
@@ -228,7 +227,8 @@ class _DayContentViewSet(viewsets.ModelViewSet):
         super().initial(request, *args, **kwargs)
         if request.method not in permissions.SAFE_METHODS:
             self.day = get_object_or_404(
-                WorkoutDay.objects.select_for_update(), pk=kwargs["day_pk"], plan_id=kwargs["plan_pk"]
+                WorkoutDay.objects.select_for_update(of=("self",)),
+                pk=kwargs["day_pk"], plan_id=kwargs["plan_pk"], plan__retired_at__isnull=True,
             )
 
     def perform_create(self, serializer):
@@ -243,7 +243,8 @@ class WorkoutDayExerciseViewSet(_DayContentViewSet):
         # scoping by both plan_pk and day_pk means a mismatched URL 404s
         # instead of silently exposing another plan's day
         return WorkoutDayExercise.objects.filter(
-            day_id=self.kwargs["day_pk"], day__plan_id=self.kwargs["plan_pk"]
+            day_id=self.kwargs["day_pk"], day__plan_id=self.kwargs["plan_pk"],
+            day__plan__retired_at__isnull=True,
         ).select_related("move")
 
     def perform_destroy(self, instance):
@@ -275,7 +276,8 @@ class SupersetViewSet(_DayContentViewSet):
     def get_queryset(self):
         # scoping by both plan_pk and day_pk means a mismatched URL 404s
         # instead of silently exposing another plan's day
-        return Superset.objects.filter(day_id=self.kwargs["day_pk"], day__plan_id=self.kwargs["plan_pk"])
+        return Superset.objects.filter(day_id=self.kwargs["day_pk"], day__plan_id=self.kwargs["plan_pk"],
+            day__plan__retired_at__isnull=True,)
 
 
 # --- Section 3: daily items, nested under a plan ---
@@ -284,10 +286,12 @@ class DailyExerciseViewSet(viewsets.ModelViewSet):
     permission_classes = [IsTrainerOrAdmin]
 
     def get_queryset(self):
-        return DailyExercise.objects.filter(plan_id=self.kwargs["plan_pk"]).select_related("move")
+        return DailyExercise.objects.filter(
+            plan_id=self.kwargs["plan_pk"], plan__retired_at__isnull=True
+        ).select_related("move")
 
     def perform_create(self, serializer):
-        plan = get_object_or_404(WorkoutPlan, pk=self.kwargs["plan_pk"])
+        plan = get_object_or_404(WorkoutPlan, pk=self.kwargs["plan_pk"], retired_at__isnull=True)
         serializer.save(plan=plan)
 
 
@@ -310,75 +314,61 @@ class WorkoutAssignmentViewSet(StaffPlanAssignmentViewSet):
     serializer_class = WorkoutAssignmentListSerializer
 
 
-class MyWorkoutPlansView(generics.ListAPIView):
-    """A member's own assigned plans, full detail (warmup + days + daily).
-
-      GET /api/my-workout-plans/
-      GET /api/my-workout-plans/?status=active
-
-    402 instead, in a self sign-up gym, until the member has paid
-    (PlansUnlocked).
-    """
-
+class MyWorkoutPlansView(MemberPlanListView):
     serializer_class = WorkoutAssignmentSerializer
-    permission_classes = [permissions.IsAuthenticated, PlansUnlocked]
-    filter_backends = [DjangoFilterBackend]
-    filterset_fields = ["status"]
+    queryset = WorkoutAssignment.objects.select_related("plan", "assigned_by")
+    plan_prefetch = (
+        "plan__warmup_exercises__move",
+        "plan__days__exercises__move",
+        "plan__days__supersets",
+        "plan__daily_exercises__move",
+    )
 
-    def get_queryset(self):
-        return WorkoutAssignment.objects.filter(user=self.request.user).select_related(
-            "plan", "assigned_by"
-        ).prefetch_related(
-            "plan__warmup_exercises__move",
-            "plan__days__exercises__move",
-            "plan__days__supersets",
-            "plan__daily_exercises__move",
-        )
+
+class MyWorkoutPlanDetailView(MemberPlanViewMixin, generics.RetrieveAPIView):
+    serializer_class = MyWorkoutPlansView.serializer_class
+    queryset = MyWorkoutPlansView.queryset
+    plan_prefetch = MyWorkoutPlansView.plan_prefetch
+    lookup_url_kwarg = "assignment_pk"
+
+    def retrieve(self, request, *args, **kwargs):
+        assignment = self.get_object()
+        self.plan_access.require_content(assignment)
+        self.prefetch_plan_content([assignment])
+        return Response(self.get_serializer(assignment).data)
 
 
 class FinishWorkoutDayView(APIView):
-    """A member finishes today's gym session — advances which day the
-    session view shows next time (wraps to the first day after the last).
+    """Log the finished day and advance the member's workout together."""
 
-      POST /api/my-workout-plans/{assignment_id}/finish-day/
+    permission_classes = [permissions.IsAuthenticated, MemberAccessAllowed]
 
-    Locked along with the plan (PlansUnlocked): a session can't be logged
-    against a plan its member isn't allowed to read.
-    """
-
-    permission_classes = [permissions.IsAuthenticated, PlansUnlocked]
-
+    @transaction.atomic
     def post(self, request, assignment_pk):
-        assignment = get_object_or_404(WorkoutAssignment, pk=assignment_pk, user=request.user)
+        member = get_object_or_404(User.objects.select_for_update(), pk=request.user.pk)
+        assignment = get_object_or_404(
+            WorkoutAssignment.objects.select_for_update(), pk=assignment_pk, user=member
+        )
+        plan_access = PlanAccess(member)
+        plan_access.require_content(assignment)
 
         payload = FinishWorkoutDaySerializer(data=request.data or {})
         payload.is_valid(raise_exception=True)
-        stats = payload.validated_data
-
-        # The day that was just WORKED, captured before advance_day() moves
-        # the pointer past it -- the response's active_day is the next one.
         finished_day = assignment.active_day()
-
-        # One transaction: a logged session whose day never advanced (or an
-        # advanced day with no session behind it) would quietly corrupt both
-        # the streak and where the member picks up next time.
-        with transaction.atomic():
-            session = WorkoutSession.objects.create(
-                user=request.user,
-                assignment=assignment,
-                day=finished_day,
-                # Snapshots -- see WorkoutSession's docstring on why these
-                # are copied rather than followed through the FKs.
-                plan_name=assignment.plan.name,
-                day_name=finished_day.name if finished_day else "",
-                **stats,
-            )
-            assignment.advance_day()
-
+        session = WorkoutSession.objects.create(
+            user=member,
+            assignment=assignment,
+            day=finished_day,
+            plan_name=assignment.plan.name,
+            day_name=finished_day.name if finished_day else "",
+            **payload.validated_data,
+        )
+        assignment.advance_day()
+        context = {"request": request, "plan_access": plan_access}
         return Response(
             {
-                **WorkoutAssignmentSerializer(assignment).data,
-                "session": WorkoutSessionSerializer(session).data,
+                **WorkoutAssignmentSerializer(assignment, context=context).data,
+                "session": WorkoutSessionSerializer(session, context=context).data,
             }
         )
 
@@ -400,19 +390,20 @@ class MyWorkoutSessionsView(APIView):
     second answer would give us two that could disagree.
     """
 
-    permission_classes = [permissions.IsAuthenticated]
+    permission_classes = [permissions.IsAuthenticated, MemberAccessAllowed]
 
     # ~15 months at three sessions a week: past the point where anyone's
     # streak is still unbroken, and small enough to send in one response.
     RECENT_LIMIT = 200
 
     def get(self, request):
-        sessions = WorkoutSession.objects.filter(user=request.user)
+        sessions = WorkoutSession.objects.filter(user=request.user).select_related("assignment")
+        context = {"plan_access": PlanAccess(request.user)}
         return Response(
             {
                 "count": sessions.count(),
                 "results": WorkoutSessionSerializer(
-                    sessions[: self.RECENT_LIMIT], many=True
+                    sessions[: self.RECENT_LIMIT], many=True, context=context
                 ).data,
             }
         )

@@ -196,9 +196,7 @@ export default function MyBodyPage() {
   }
 
   const flagged = new Set(conditions.map((c) => c.condition));
-  // Null unless this member's plans are locked (self sign-up gyms only).
-  // For a newcomer this page is where joining starts, so the notes below
-  // are for them; someone whose membership has lapsed gets none here.
+  // Signup guidance is relevant before the first active membership.
   const lockStage = planLockStage(user);
 
   return (

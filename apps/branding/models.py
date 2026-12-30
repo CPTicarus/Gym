@@ -19,6 +19,11 @@ class GymBranding(models.Model):
         validators=[MinValueValidator(1), MaxValueValidator(MAX_CHAT_MEDIA_RETENTION_DAYS)],
     )
 
+    self_signup_enabled = models.BooleanField(default=True)
+    allow_unpaid_feature_access = models.BooleanField(default=True)
+    plans_included_in_membership = models.BooleanField(default=True)
+    member_chooses_trainer = models.BooleanField(default=True)
+
     @classmethod
     def current(cls):
         return cls.objects.filter(pk=1).first() or cls()

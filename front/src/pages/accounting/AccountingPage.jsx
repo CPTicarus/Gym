@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 
 import { listAccountingMembers } from "../../api/accounting.js";
 import ExtendMembershipButton, { extendedMessage } from "../../components/users/ExtendMembershipButton.jsx";
+import MembershipStatusBadge from "../../components/users/MembershipStatusBadge.jsx";
 import UserListItem from "../../components/users/UserListItem.jsx";
 import { formatDate } from "../../utils/format.js";
 
@@ -52,6 +53,7 @@ export default function AccountingPage() {
               membership_start_date: updated.membership_start_date,
               membership_end_date: updated.membership_end_date,
               is_membership_active: updated.is_membership_active,
+              membership_status: updated.membership_status,
             }
           : m
       )
@@ -71,7 +73,7 @@ export default function AccountingPage() {
           <h1 className="page-title">حسابداری</h1>
           <p className="page-subtitle">
             وضعیت عضویت اعضا، مرتب‌شده بر اساس نزدیک‌ترین تاریخ انقضا. «+ ۳۰ روز» بعد از پرداخت، یک ماه به عضویت
-            اضافه می‌کند.
+            اضافه می‌کند. برای ثبت پرداخت برنامه، پرونده عضو را باز کنید.
           </p>
         </div>
       </div>
@@ -106,9 +108,7 @@ export default function AccountingPage() {
                 to={`/users/${m.id}`}
                 actions={<ExtendMembershipButton member={m} onExtended={handleExtended} onError={setError} />}
               >
-                <span className={`badge ${m.is_membership_active ? "badge-success badge-live" : "badge-danger"}`}>
-                  {m.is_membership_active ? "فعال" : "غیرفعال"}
-                </span>
+                <MembershipStatusBadge member={m} />
                 <span className="muted user-row-date ltr">{formatDate(m.membership_end_date)}</span>
               </UserListItem>
             ))}

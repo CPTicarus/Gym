@@ -2,8 +2,43 @@ import { useState } from "react";
 
 import BodyPhotoExampleManager from "../../components/body/BodyPhotoExampleManager.jsx";
 import ChangePasswordForm from "../../components/users/ChangePasswordForm.jsx";
+import MembershipStatusActions from "../../components/users/MembershipStatusActions.jsx";
+import MembershipStatusBadge from "../../components/users/MembershipStatusBadge.jsx";
 import { ROLE_LABELS } from "../../constants/roles.js";
 import { useAuth } from "../../hooks/useAuth.js";
+import { formatDate } from "../../utils/format.js";
+
+function MembershipStatus({ user }) {
+  return (
+    <section className="card form-card" aria-labelledby="membership-title">
+      <h2 className="plan-section-title" id="membership-title">عضویت ماهانه</h2>
+      <p className="mt-2">
+        <MembershipStatusBadge member={user} />
+      </p>
+      {(user.membership_start_date || user.membership_end_date) && (
+        <dl className="detail-grid mt-3">
+          {user.membership_start_date && (
+            <div>
+              <dt className="detail-label">تاریخ شروع</dt>
+              <dd className="detail-value"><bdi>{formatDate(user.membership_start_date)}</bdi></dd>
+            </div>
+          )}
+          {user.membership_end_date && (
+            <div>
+              <dt className="detail-label">تاریخ پایان</dt>
+              <dd className="detail-value"><bdi>{formatDate(user.membership_end_date)}</bdi></dd>
+            </div>
+          )}
+        </dl>
+      )}
+      {user.member_access_locked && (
+        <p className="mt-3">با فعال شدن عضویت، بخش‌های قفل‌شده باز می‌شوند. بخش بدن من در دسترس است.</p>
+      )}
+      <p className="muted mt-2">برای پرداخت یا تمدید عضویت، به پذیرش باشگاه مراجعه کنید.</p>
+      <MembershipStatusActions />
+    </section>
+  );
+}
 
 function formatApiError(data) {
   if (typeof data === "string") return data;
@@ -46,6 +81,8 @@ export default function SettingsPage() {
     <div className="form-page">
       <h1 className="page-title">تنظیمات حساب</h1>
       <p className="page-subtitle">اطلاعات شخصی خود را مشاهده و ویرایش کنید.</p>
+
+      {role === "member" && <MembershipStatus user={user} />}
 
       <form className="card form-card" onSubmit={handleSubmit} noValidate>
         <div className="field-row">

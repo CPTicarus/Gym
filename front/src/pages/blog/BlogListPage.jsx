@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 
 import { listPosts } from "../../api/blog.js";
+import AuthenticatedImage from "../../components/common/AuthenticatedImage.jsx";
 import { POST_CATEGORIES, POST_CATEGORY_LABELS, POST_STATUSES } from "../../constants/blogOptions.js";
 import { useAuth } from "../../hooks/useAuth.js";
 import { formatDate } from "../../utils/format.js";
@@ -16,7 +17,7 @@ function PostCard({ post }) {
       className="flex flex-col overflow-hidden rounded-lg border border-line bg-surface no-underline shadow-card transition-colors hover:bg-neutral-soft"
     >
       {post.cover_image && (
-        <img
+        <AuthenticatedImage
           src={post.cover_image}
           alt=""
           className="h-40 w-full bg-neutral-soft object-cover"

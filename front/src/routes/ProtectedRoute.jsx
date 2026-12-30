@@ -1,15 +1,11 @@
 import { Navigate, Outlet, useLocation } from "react-router-dom";
 
+import MembershipRequiredNotice from "../components/users/MembershipRequiredNotice.jsx";
 import { getRoleHome } from "../constants/navigation.js";
 import { useAuth } from "../hooks/useAuth.js";
 
-/**
- * With no `allowedRoles`, just requires being logged in.
- * With `allowedRoles`, also requires the user's role to be in that list —
- * anyone else is bounced to their own home route rather than shown a dead end.
- */
-export default function ProtectedRoute({ allowedRoles }) {
-  const { isAuthenticated, isLoading, role } = useAuth();
+export default function ProtectedRoute({ allowedRoles, requireMemberAccess = false }) {
+  const { isAuthenticated, isLoading, role, user } = useAuth();
   const location = useLocation();
 
   if (isLoading) {
@@ -22,6 +18,10 @@ export default function ProtectedRoute({ allowedRoles }) {
 
   if (allowedRoles && !allowedRoles.includes(role)) {
     return <Navigate to={getRoleHome(role)} replace />;
+  }
+
+  if (requireMemberAccess && user?.member_access_locked) {
+    return <MembershipRequiredNotice key={location.pathname} />;
   }
 
   return <Outlet />;

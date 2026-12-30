@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 
 import { deleteDietAssignment, listDietAssignments, updateDietAssignment } from "../../api/diet.js";
+import { fetchAllAssignmentPages } from "../../api/planAssignments.js";
 import { getPlanSuggestionAvailability } from "../../api/planSuggestions.js";
 import {
   deleteSupplementAssignment,
@@ -14,23 +15,22 @@ import {
   listWorkoutAssignments,
   updateWorkoutAssignment,
 } from "../../api/workouts.js";
-import { PencilIcon, TrashIcon } from "../../components/common/icons.jsx";
+import { PencilIcon } from "../../components/common/icons.jsx";
 import JalaliDateInput from "../../components/common/JalaliDateInput.jsx";
 import DietPlanCreateModal from "../../components/diet/DietPlanCreateModal.jsx";
+import { StaffAssignmentRow } from "../../components/plans/PlanAssignments.jsx";
 import PlanSuggestionModal from "../../components/plans/PlanSuggestionModal.jsx";
 import WorkoutPlanCreateModal from "../../components/plans/WorkoutPlanCreateModal.jsx";
 import EditUserModal from "../../components/users/EditUserModal.jsx";
 import ExtendMembershipButton, { extendedMessage } from "../../components/users/ExtendMembershipButton.jsx";
 import MemberTrainerForm from "../../components/users/MemberTrainerForm.jsx";
-import {
-  ASSIGNMENT_STATUSES,
-  assignmentBadgeClass,
-} from "../../constants/planOptions.js";
+import MembershipStatusBadge from "../../components/users/MembershipStatusBadge.jsx";
 import { DEFAULT_PLAN_SUGGESTION_PROVIDER } from "../../constants/planSuggestionProviders.js";
 import MemberBodyPhotos from "../../components/body/MemberBodyPhotos.jsx";
 import { ROLE_LABELS } from "../../constants/roles.js";
 import { conditionLabel } from "../../constants/healthConditions.js";
 import { GENDER_LABELS } from "../../constants/userOptions.js";
+import { useRefreshConfigOnFocus } from "../../hooks/useAppConfig.js";
 import { useAuth } from "../../hooks/useAuth.js";
 import { getBmiCategory, getWhrCategory, getWhtrCategory } from "../../utils/bmi.js";
 import { formatDate, fullName } from "../../utils/format.js";
@@ -42,55 +42,18 @@ function formatApiError(data) {
   return Array.isArray(first) ? first[0] : String(first);
 }
 
-/** One assigned plan row — status dropdown + unassign, shared by both plan types. */
-function AssignmentRow({ assignment, planHref, onStatusChange, onRemove, canEdit }) {
-  return (
-    <li className="assignment-row">
-      <div className="assignment-row-main">
-        <Link to={planHref} className="assignment-name">
-          {assignment.plan_name}
-        </Link>
-        <span className="muted assignment-meta">
-          {formatDate(assignment.assigned_at)}
-          {assignment.assigned_by ? ` • ${assignment.assigned_by}` : ""}
-        </span>
-      </div>
-      <div className="assignment-row-end">
-        {canEdit ? (
-          <select
-            className="select select-sm"
-            value={assignment.status}
-            onChange={(e) => onStatusChange(assignment, e.target.value)}
-            aria-label="وضعیت"
-          >
-            {ASSIGNMENT_STATUSES.map(([value, label]) => (
-              <option key={value} value={value}>
-                {label}
-              </option>
-            ))}
-          </select>
-        ) : (
-          <span className={assignmentBadgeClass(assignment.status)}>
-            {assignment.status}
-          </span>
-        )}
-        {canEdit && (
-          <button
-            type="button"
-            className="icon-btn icon-btn-sm icon-btn-danger"
-            onClick={() => onRemove(assignment)}
-            aria-label={`حذف اختصاص ${assignment.plan_name}`}
-          >
-            <TrashIcon size={16} />
-          </button>
-        )}
-      </div>
-    </li>
-  );
+function refreshAssignmentRow(setAssignments, updated) {
+  setAssignments((current) => current.map((assignment) =>
+    assignment.id === updated.id ? { ...assignment, ...updated } : assignment
+  ));
 }
 
 export default function UserDetailPage() {
   const { userId } = useParams();
+  return <UserDetail key={userId} userId={userId} />;
+}
+
+function UserDetail({ userId }) {
   const { role, user: currentUser } = useAuth();
 
   const isAdmin = role === "admin";
@@ -99,6 +62,7 @@ export default function UserDetailPage() {
   const [isEditOpen, setIsEditOpen] = useState(false);
 
   const [user, setUser] = useState(null);
+  useRefreshConfigOnFocus(user?.role === "member");
   const [workoutAssignments, setWorkoutAssignments] = useState([]);
   const [dietAssignments, setDietAssignments] = useState([]);
   const [isLoading, setIsLoading] = useState(true);
@@ -119,13 +83,13 @@ export default function UserDetailPage() {
 
   const loadAssignments = useCallback(async () => {
     const [w, d, s] = await Promise.all([
-      listWorkoutAssignments({ user: userId }),
-      listDietAssignments({ user: userId }),
-      listSupplementAssignments({ user: userId }),
+      fetchAllAssignmentPages(listWorkoutAssignments, { user: userId }),
+      fetchAllAssignmentPages(listDietAssignments, { user: userId }),
+      fetchAllAssignmentPages(listSupplementAssignments, { user: userId }),
     ]);
-    setWorkoutAssignments(w.results ?? w);
-    setDietAssignments(d.results ?? d);
-    setSupplementAssignments(s.results ?? s);
+    setWorkoutAssignments(w);
+    setDietAssignments(d);
+    setSupplementAssignments(s);
   }, [userId]);
 
   useEffect(() => {
@@ -405,17 +369,12 @@ export default function UserDetailPage() {
         <section className="card plan-section">
           <div className="plan-card-head">
             <h2 className="plan-section-title">وضعیت عضویت</h2>
-            <span className={`badge ${user.is_membership_active ? "badge-success badge-live" : "badge-danger"}`}>
-              {user.is_membership_active ? "فعال" : "غیرفعال"}
-            </span>
+            <MembershipStatusBadge member={user} />
           </div>
 
-          {/* Self sign-up gyms only (User.plans_locked): the member can't
-              open any plan until a payment is recorded here. */}
-          {user.plans_locked && (
+          {!user.is_membership_active && (
             <p className="muted plan-section-hint">
-              این عضو تا ثبت پرداخت، برنامه‌هایش را نمی‌بیند.
-              {canEditMembership && " بعد از دریافت پرداخت، عضویت را تمدید کنید تا باز شوند."}
+              مشاهده محتوای برنامه‌ها به عضویت فعال نیاز دارد.
             </p>
           )}
 
@@ -475,11 +434,14 @@ export default function UserDetailPage() {
         ) : (
           <ul className="assignment-list">
             {workoutAssignments.map((a) => (
-              <AssignmentRow
+              <StaffAssignmentRow
                 key={a.id}
                 assignment={a}
-                planHref={`/plans/${a.plan}`}
+                kind="workout"
+                name={a.plan_name}
+                href={canEditAssignments && !a.plan_retired ? `/plans/${a.plan}` : undefined}
                 canEdit={canEditAssignments}
+                onChanged={(updated) => refreshAssignmentRow(setWorkoutAssignments, updated)}
                 onStatusChange={async (assignment, status) => {
                   await updateWorkoutAssignment(assignment.id, { status });
                   await loadAssignments();
@@ -501,11 +463,14 @@ export default function UserDetailPage() {
         ) : (
           <ul className="assignment-list">
             {dietAssignments.map((a) => (
-              <AssignmentRow
+              <StaffAssignmentRow
                 key={a.id}
                 assignment={a}
-                planHref={`/diet/${a.plan}`}
+                kind="diet"
+                name={a.plan_name}
+                href={canEditAssignments && !a.plan_retired ? `/diet/${a.plan}` : undefined}
                 canEdit={canEditAssignments}
+                onChanged={(updated) => refreshAssignmentRow(setDietAssignments, updated)}
                 onStatusChange={async (assignment, status) => {
                   await updateDietAssignment(assignment.id, { status });
                   await loadAssignments();
@@ -528,11 +493,14 @@ export default function UserDetailPage() {
           <h2 className="plan-section-title">مکمل‌ها</h2>
           <ul className="assignment-list">
             {supplementAssignments.map((a) => (
-              <AssignmentRow
+              <StaffAssignmentRow
                 key={a.id}
                 assignment={a}
-                planHref={`/supplements/${a.plan}`}
+                kind="supplement"
+                name={a.plan_name}
+                href={canEditAssignments && !a.plan_retired ? `/supplements/${a.plan}` : undefined}
                 canEdit={canEditAssignments}
+                onChanged={(updated) => refreshAssignmentRow(setSupplementAssignments, updated)}
                 onStatusChange={async (assignment, status) => {
                   await updateSupplementAssignment(assignment.id, { status });
                   await loadAssignments();

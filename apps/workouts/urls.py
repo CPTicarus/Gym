@@ -4,6 +4,7 @@ from rest_framework.routers import DefaultRouter
 from .views import (
     DailyExerciseViewSet,
     FinishWorkoutDayView,
+    MyWorkoutPlanDetailView,
     MyWorkoutSessionsView,
     MyWorkoutPlansView,
     SupersetViewSet,
@@ -79,6 +80,11 @@ urlpatterns = router.urls + [
 
     # Member-facing
     path("my-workout-plans/", MyWorkoutPlansView.as_view(), name="my-workout-plans"),
+    path(
+        "my-workout-plans/<int:assignment_pk>/",
+        MyWorkoutPlanDetailView.as_view(),
+        name="my-workout-plan-detail",
+    ),
     path(
         "my-workout-plans/<int:assignment_pk>/finish-day/",
         FinishWorkoutDayView.as_view(),

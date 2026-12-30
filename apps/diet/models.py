@@ -3,6 +3,8 @@ from django.core.exceptions import ValidationError
 from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
 
+from apps.plan_assignment_models import AssignmentFeeModel, RetirablePlan
+
 # Generous enough for anything real (a food's sodium per 100 g of salt is
 # ~39,000 mg) while still turning away a stray extra zero typed into a
 # form, or a number big enough to overflow once it's scaled for display.
@@ -129,7 +131,7 @@ class Food(models.Model):
         )
 
 
-class DietPlan(models.Model):
+class DietPlan(RetirablePlan):
     """An optional plan trainers/admins can give a member alongside (or
     instead of) a workout plan. Same assignment pattern as workouts: build
     the plan once, then hand it to whichever members need it.
@@ -207,7 +209,7 @@ class DietDay(models.Model):
         return f"{self.plan.name} - {self.get_day_of_week_display()}"
 
 
-class DietAssignment(models.Model):
+class DietAssignment(AssignmentFeeModel):
     """Who currently has this diet plan, mirroring WorkoutAssignment so the
     two features behave the same way from a frontend's perspective."""
 
@@ -216,7 +218,7 @@ class DietAssignment(models.Model):
         PAUSED = "paused", "Paused"
         COMPLETED = "completed", "Completed"
 
-    plan = models.ForeignKey(DietPlan, related_name="assignments", on_delete=models.CASCADE)
+    plan = models.ForeignKey(DietPlan, related_name="assignments", on_delete=models.PROTECT)
     user = models.ForeignKey(
         settings.AUTH_USER_MODEL, related_name="diet_assignments", on_delete=models.CASCADE
     )
@@ -226,7 +228,7 @@ class DietAssignment(models.Model):
     status = models.CharField(max_length=10, choices=Status.choices, default=Status.ACTIVE)
     assigned_at = models.DateTimeField(auto_now_add=True)
 
-    class Meta:
+    class Meta(AssignmentFeeModel.Meta):
         ordering = ["-assigned_at"]
 
     def __str__(self):

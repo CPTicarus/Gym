@@ -1,9 +1,32 @@
+import { useState } from "react";
+
+import AuthenticatedImage from "../common/AuthenticatedImage.jsx";
 import { ChevronDownIcon, ChevronUpIcon, TrashIcon } from "../common/icons.jsx";
 import { MEDIA_TYPE_LABELS } from "../../constants/moveOptions.js";
 import { toPersianDigits } from "../../utils/jalali.js";
+import useAuthenticatedMediaUrl from "../../hooks/useAuthenticatedMediaUrl.js";
 
 const ROW_BTN = "icon-btn icon-btn-sm flex-none disabled:cursor-not-allowed disabled:opacity-40";
 const DELETE_BTN = `${ROW_BTN} icon-btn-danger`;
+
+function VideoThumbnail({ file, frame }) {
+  const [attempt, setAttempt] = useState(0);
+  const { url, hasFailed } = useAuthenticatedMediaUrl(attempt ? file : null, attempt);
+  if (url) return <video src={url} className={`${frame} bg-neutral-soft`} muted preload="metadata" />;
+
+  const isLoading = attempt > 0 && !hasFailed;
+  return (
+    <button
+      type="button"
+      className={`${frame} bg-neutral-soft text-[11px] font-semibold text-muted`}
+      disabled={isLoading}
+      onClick={() => setAttempt((previous) => previous + 1)}
+      aria-label={hasFailed ? "تلاش دوباره برای پیش‌نمایش ویدیو" : "پیش‌نمایش ویدیو"}
+    >
+      {isLoading ? "…" : "ویدیو"}
+    </button>
+  );
+}
 
 function Thumbnail({ item }) {
   const frame = "h-12 w-12 flex-none rounded-md border border-line object-cover";
@@ -12,11 +35,9 @@ function Thumbnail({ item }) {
     // Everything that isn't a video is an <img> — a GIF included, which is
     // how it gets to animate in the thumbnail.
     if (item.media_type === "video") {
-      // preload="metadata" is enough for the browser to paint a first frame
-      // as the thumbnail without pulling the whole clip down.
-      return <video src={item.file} className={`${frame} bg-neutral-soft`} muted preload="metadata" />;
+      return <VideoThumbnail file={item.file} frame={frame} />;
     }
-    return <img src={item.file} alt="" className={frame} loading="lazy" />;
+    return <AuthenticatedImage src={item.file} alt="" className={frame} loading="lazy" />;
   }
   // Externally hosted (e.g. an unlisted YouTube link) — nothing to preview
   // without embedding the provider's player, which the list doesn't need.

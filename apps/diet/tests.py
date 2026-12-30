@@ -1,7 +1,8 @@
 import importlib
 
 from django.contrib.auth import get_user_model
-from django.test import SimpleTestCase, override_settings
+from django.test import SimpleTestCase
+from django.utils import timezone
 from rest_framework import status
 from rest_framework.test import APITestCase
 
@@ -228,14 +229,11 @@ class DietPlanKindTests(APITestCase):
             [(self.egg.pk, 2, "در روز")],
         )
 
-    # Pinned: this is about what a member sees, not whether they may see
-    # it -- in a self sign-up gym an unpaid member gets a 402 instead
-    # (apps/accounts/tests.py, PlanLockTests).
-    @override_settings(MEMBER_SIGNUP="staff")
     def test_member_sees_foods_nested_in_their_plan(self):
         allowed = DietPlan.objects.create(name="a", kind="allowed")
         AllowedFood.objects.create(plan=allowed, food=self.egg)
-        User.objects.filter(pk=self.member.pk).update(trainer=self.trainer)
+        User.objects.filter(pk=self.member.pk).update(trainer=self.trainer, membership_end_date=timezone.localdate())
+        self.member.refresh_from_db()
         self.client.post(f"/api/diet-plans/{allowed.pk}/assign/", {"user": self.member.pk})
 
         self.client.force_authenticate(self.member)

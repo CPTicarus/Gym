@@ -1,15 +1,20 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 
-import { finishWorkoutDay, listMyWorkoutPlans } from "../../api/workouts.js";
+import { finishWorkoutDay, getMyWorkoutPlan } from "../../api/workouts.js";
 import { CheckIcon, ClockIcon } from "../../components/common/icons.jsx";
 import Modal from "../../components/common/Modal.jsx";
 import MoveDetailModal from "../../components/moves/MoveDetailModal.jsx";
 import SupersetFrame from "../../components/plans/SupersetFrame.jsx";
 import ExerciseDetail from "../../components/plans/ExerciseDetail.jsx";
+import {
+  LockedAssignmentCard,
+  RefreshPlanAccessButton,
+} from "../../components/plans/PlanAccessNotice.jsx";
+import { useAuth } from "../../hooks/useAuth.js";
+import { useVisiblePolling } from "../../hooks/useVisiblePolling.js";
 import { formatClock, formatDurationLong } from "../../utils/format.js";
 import {
-  appendWorkoutLog,
   clearSession,
   collectSessionExercises,
   exerciseKey,
@@ -19,6 +24,7 @@ import {
   summarizeSession,
 } from "../../utils/gymSession.js";
 import { toPersianDigits } from "../../utils/jalali.js";
+import { hasPlanContent, planPaymentDenial } from "../../utils/planAccess.js";
 import { dayBlocks } from "../../utils/supersets.js";
 
 function SessionCheckbox({ isChecked, label, onClick }) {
@@ -272,10 +278,71 @@ function SessionSummaryModal({ summary, onClose }) {
 
 export default function GymSessionPage() {
   const { assignmentId } = useParams();
-  const navigate = useNavigate();
+  return <GymSessionAccess key={assignmentId} assignmentId={assignmentId} />;
+}
 
-  const [assignment, setAssignment] = useState(null);
-  const [isLoading, setIsLoading] = useState(true);
+function GymSessionAccess({ assignmentId }) {
+  const { refreshProfile } = useAuth();
+  const [result, setResult] = useState(null);
+  const [isSessionFinishing, setIsSessionFinishing] = useState(false);
+
+  const load = useCallback(async (signal) => {
+    try {
+      const assignment = await getMyWorkoutPlan(assignmentId, { signal });
+      if (!signal.aborted) setResult({ assignment });
+    } catch (requestError) {
+      if (signal.aborted) return;
+      const denial = planPaymentDenial(requestError);
+      const status = requestError.response?.status;
+      if (denial) {
+        setResult({ denial });
+      } else if (status === 404 || status === 403) {
+        setResult({ error: "این برنامه پیدا نشد." });
+      } else {
+        setResult((previous) => previous ?? { error: "بارگذاری برنامه با مشکل مواجه شد." });
+      }
+    }
+  }, [assignmentId]);
+
+  const refresh = useVisiblePolling(load, {
+    enabled: !isSessionFinishing,
+    intervalMs: 30_000,
+  });
+
+  function refreshAccess() {
+    void refreshProfile({ reusePending: true }).catch(() => {});
+    void refresh();
+  }
+
+  if (!result) return <p className="muted">در حال بارگذاری…</p>;
+
+  const { assignment, denial, error } = result;
+  if (hasPlanContent(assignment)) {
+    return (
+      <WorkoutSession
+        key={assignment.active_day?.id ?? "no-day"}
+        assignment={assignment}
+        onFinishingChange={setIsSessionFinishing}
+        onUnavailable={setResult}
+      />
+    );
+  }
+
+  return (
+    <div>
+      <Link to="/my-plans" className="muted back-link">← بازگشت به برنامه من</Link>
+      {error && <p className="error-text">{error}</p>}
+      {(denial || assignment) && (
+        <LockedAssignmentCard assignment={denial ?? assignment} fallbackTitle="جلسه تمرین" />
+      )}
+      <RefreshPlanAccessButton onRefresh={refreshAccess} />
+    </div>
+  );
+}
+
+function WorkoutSession({ assignment, onFinishingChange, onUnavailable }) {
+  const navigate = useNavigate();
+  const assignmentId = assignment.id;
   const [error, setError] = useState(null);
   const [checkedKeys, setCheckedKeys] = useState(() => new Set());
   const [isFinishing, setIsFinishing] = useState(false);
@@ -295,37 +362,9 @@ export default function GymSessionPage() {
   const [startedAt, setStartedAt] = useState(null);
   const [now, setNow] = useState(() => Date.now());
 
-  useEffect(() => {
-    let cancelled = false;
-    async function load() {
-      setIsLoading(true);
-      setError(null);
-      try {
-        const data = await listMyWorkoutPlans();
-        const list = data.results ?? data;
-        const found = list.find((a) => String(a.id) === assignmentId);
-        if (cancelled) return;
-        if (!found) {
-          setError("این برنامه پیدا نشد.");
-        } else {
-          setAssignment(found);
-        }
-      } catch {
-        if (!cancelled) setError("بارگذاری برنامه با مشکل مواجه شد.");
-      } finally {
-        if (!cancelled) setIsLoading(false);
-      }
-    }
-    load();
-    return () => {
-      cancelled = true;
-    };
-  }, [assignmentId]);
-
-  const plan = assignment?.plan_detail;
-  const day = assignment?.active_day;
+  const plan = assignment.plan_detail;
+  const day = assignment.active_day;
   const dayId = day?.id ?? null;
-  const hasAssignment = Boolean(assignment);
 
   const exercises = useMemo(() => collectSessionExercises(plan, day), [plan, day]);
   const progress = useMemo(() => summarizeSession(exercises, checkedKeys), [exercises, checkedKeys]);
@@ -334,14 +373,13 @@ export default function GymSessionPage() {
   // Bring back whatever was already ticked off today, and pick the clock up
   // where it left off rather than restarting it on every reload.
   useEffect(() => {
-    if (!hasAssignment) return;
     pruneSessions();
     const stored = readSession(assignmentId, dayId);
     setCheckedKeys(new Set(stored?.checkedKeys ?? []));
     setStartedAt(stored?.startedAt ?? Date.now());
     setNow(Date.now());
     setIsRestored(true);
-  }, [hasAssignment, assignmentId, dayId]);
+  }, [assignmentId, dayId]);
 
   // Write-through on every change. Skipped once the summary is up: the
   // session has just been cleared from storage and must not come back.
@@ -413,6 +451,7 @@ export default function GymSessionPage() {
     setIsConfirmOpen(false);
     setIsCompletePromptOpen(false);
     setIsFinishing(true);
+    onFinishingChange(true);
     setError(null);
     // Frozen before the request so a slow network doesn't pad the number.
     const elapsed = elapsedSeconds;
@@ -428,23 +467,23 @@ export default function GymSessionPage() {
         total_sets: progress.sets,
         total_reps: progress.reps,
       });
-      // Still kept locally as well — it costs nothing and means the last
-      // session survives a request that succeeded on a flaky connection
-      // without the response ever arriving.
-      appendWorkoutLog({
-        assignmentId,
-        dayName: day?.name ?? null,
-        elapsedSeconds: elapsed,
-        ...progress,
-      });
       clearSession(assignmentId, dayId);
       setSummary({
         ...progress,
         elapsedSeconds: elapsed,
         nextDayName: updated?.active_day?.name ?? null,
       });
-    } catch {
-      setError("پایان تمرین با مشکل مواجه شد.");
+    } catch (requestError) {
+      const denial = planPaymentDenial(requestError);
+      const status = requestError.response?.status;
+      if (denial) {
+        onUnavailable({ denial });
+      } else if (status === 404 || status === 403) {
+        onUnavailable({ error: "این برنامه پیدا نشد." });
+      } else {
+        setError("پایان تمرین با مشکل مواجه شد.");
+      }
+      onFinishingChange(false);
     } finally {
       setIsFinishing(false);
     }
@@ -460,10 +499,6 @@ export default function GymSessionPage() {
     }
     setIsConfirmOpen(true);
   }
-
-  if (isLoading) return <p className="muted">در حال بارگذاری…</p>;
-  if (error && !assignment) return <p className="error-text">{error}</p>;
-  if (!assignment) return null;
 
   return (
     <div>

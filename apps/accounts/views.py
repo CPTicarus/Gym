@@ -1,11 +1,12 @@
 import mimetypes
 
-from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.db import transaction
 from django.db.models import Q
 from django.http import FileResponse, Http404
 from django.utils import timezone
+from django.utils.decorators import method_decorator
+from django.views.decorators.cache import never_cache
 from django_filters.rest_framework import DjangoFilterBackend
 from rest_framework import generics, permissions, status, viewsets
 from rest_framework.decorators import action
@@ -28,6 +29,7 @@ from .permissions import (
     IsTrainer,
     IsTrainerOrAdmin,
     SelfSignupOpen,
+    SignupTrainerChoiceOpen,
     visible_members,
 )
 from .throttling import LoginRateThrottle, PasswordChangeRateThrottle, RegisterRateThrottle
@@ -54,7 +56,7 @@ from .serializers import (
 User = get_user_model()
 
 
-def stream_private_image(image, download_name, cache_control):
+def stream_private_image(image, download_name):
     """Send one image out of the private tree.
 
     Shared by the two views that read from PRIVATE_MEDIA_ROOT so the
@@ -63,8 +65,12 @@ def stream_private_image(image, download_name, cache_control):
     """
     content_type = mimetypes.guess_type(image.name)[0] or "application/octet-stream"
     extension = image.name.rsplit(".", 1)[-1]
-    response = FileResponse(image.open("rb"), content_type=content_type)
-    response["Cache-Control"] = cache_control
+    try:
+        file = image.open("rb")
+    except FileNotFoundError as exc:
+        raise Http404 from exc
+    response = FileResponse(file, content_type=content_type)
+    response["Cache-Control"] = "private, no-store"
     response["Content-Disposition"] = f'inline; filename="{download_name}.{extension}"'
     return response
 
@@ -89,8 +95,7 @@ class CustomTokenObtainPairView(TokenObtainPairView):
 class RegisterView(generics.CreateAPIView):
     """Public self-registration — always creates a MEMBER account.
 
-    Open only in a self sign-up gym (SelfSignupOpen); in the default,
-    staff-managed one the front desk creates members and this answers 403.
+    The gym's signup policy controls whether this endpoint is available.
 
     No authentication classes, on purpose. A stored token, stale or not,
     has nothing to do with signing up, and with nothing to authenticate
@@ -112,7 +117,7 @@ def trainer_options():
 class SignupTrainerListView(generics.ListAPIView):
     serializer_class = TrainerSummarySerializer
     authentication_classes = []
-    permission_classes = [SelfSignupOpen]
+    permission_classes = [SignupTrainerChoiceOpen]
     pagination_class = None
 
     def get_queryset(self):
@@ -120,15 +125,7 @@ class SignupTrainerListView(generics.ListAPIView):
 
 
 class PublicConfigView(APIView):
-    """What the app needs to know about this gym before anyone signs in.
-
-      GET /api/config/   Sign-up workflow, branding and chat media policy.
-
-    MEMBER_SIGNUP is set in one place, here on the backend, which is also
-    where it's enforced. The frontend asks instead of keeping its own copy,
-    since two settings for one decision would sooner or later disagree.
-    Public, because the login page is the first thing that needs it.
-    """
+    """Public signup, assignment, branding and chat settings for the app."""
 
     authentication_classes = []
     permission_classes = [permissions.AllowAny]
@@ -136,10 +133,13 @@ class PublicConfigView(APIView):
     def get(self, request):
         gym = GymBranding.current()
         return Response({
-            "member_signup": settings.MEMBER_SIGNUP,
+            "member_signup": "self" if gym.self_signup_enabled else "staff",
+            "self_signup_enabled": gym.self_signup_enabled,
+            "member_chooses_trainer": gym.member_chooses_trainer,
+            "plans_included_in_membership": gym.plans_included_in_membership,
             "branding": gym.overrides,
             "chat_media": gym.chat_media,
-        })
+        }, headers={"Cache-Control": "no-store"})
 
 
 class StaffCreateView(generics.CreateAPIView):
@@ -150,6 +150,7 @@ class StaffCreateView(generics.CreateAPIView):
     permission_classes = [IsAdmin]
 
 
+@method_decorator(never_cache, name="dispatch")
 class MeView(generics.RetrieveUpdateAPIView):
     """GET/PATCH the logged-in user's own profile."""
 
@@ -197,8 +198,8 @@ class UserViewSet(viewsets.ModelViewSet):
       READ   admin: every user, any role
              trainer: full profiles for their assigned members, names in the unassigned queue
              accounting: all members
-      CREATE admin, accounting — front-desk member intake (always creates a
-             MEMBER; staff accounts go through POST /auth/staff/ instead)
+      CREATE admin: members or staff
+             trainer: unassigned members, without membership dates
       UPDATE admin: full profile, role, membership, active flag — for
              anyone except another admin (themselves included, so an admin
              can still edit their own record)
@@ -275,7 +276,9 @@ class UserViewSet(viewsets.ModelViewSet):
             return [IsAdmin()]
         if self.action in ("unassigned_members", "claim"):
             return [IsTrainer()]
-        if self.action in ("create", "partial_update", "update", "set_password", "extend_membership"):
+        if self.action == "create":
+            return [(IsAdmin | IsTrainer)()]
+        if self.action in ("partial_update", "update", "set_password", "extend_membership"):
             # IsAdminOrAccounting is the coarse gate (who may write at all);
             # CanManageUser is the per-record one (whose record they may
             # touch), and only the second can see the target.
@@ -296,10 +299,7 @@ class UserViewSet(viewsets.ModelViewSet):
         return super().get_serializer_class()
 
     def perform_create(self, serializer):
-        """Accounting runs the front desk, so it can sign up members — but
-        handing out trainer or admin accounts is the admin's call alone.
-        Enforced here rather than in the serializer, since it's a question
-        about the requester, not about the data."""
+        """Reserve staff-account creation for admins."""
         role = serializer.validated_data.get("role", User.Role.MEMBER)
         if role != User.Role.MEMBER and not self.request.user.is_gym_admin:
             raise PermissionDenied("Only admins can create staff accounts.")
@@ -522,15 +522,15 @@ class BodyPhotoFileView(APIView):
         # after itself; extras by id, or a trainer saving three of them
         # gets three files called extra.jpg.
         name = f"extra-{photo.pk}" if photo.pose == BodyPhoto.Pose.EXTRA else photo.pose
-        return stream_private_image(photo.image, name, cache_control="private, max-age=0, no-store")
+        return stream_private_image(photo.image, name)
 
 
 class BodyPhotoExampleViewSet(viewsets.ModelViewSet):
     """The gym's demonstration photos — what a good front/side/back shot
     looks like, posed by a trainer.
 
-      GET    /api/body-photo-examples/            any signed-in user
-      GET    /api/body-photo-examples/{id}/file/  any signed-in user
+      GET    /api/body-photo-examples/            signed-in users
+      GET    /api/body-photo-examples/{id}/file/  signed-in users
       POST   /api/body-photo-examples/            trainer/admin, multipart
       DELETE /api/body-photo-examples/{id}/       trainer/admin
 
@@ -544,7 +544,7 @@ class BodyPhotoExampleViewSet(viewsets.ModelViewSet):
     parser_classes = [MultiPartParser, FormParser]
     http_method_names = ["get", "post", "delete", "head", "options"]
 
-    # Reading is open to any signed-in user; everything else is staff.
+    # Signed-in users can read examples. Trainers and admins manage them.
     READ_ACTIONS = ("list", "retrieve", "file")
 
     def get_permissions(self):
@@ -561,17 +561,8 @@ class BodyPhotoExampleViewSet(viewsets.ModelViewSet):
 
     @action(detail=True, methods=["get"], url_path="file")
     def file(self, request, pk=None):
-        """The example image itself.
-
-        Cached briefly, unlike a member's own photo: this is the same
-        picture for every member in the gym and carries none of the
-        per-person sensitivity, so re-fetching it on every page view is
-        pure waste. Still `private` and still behind a login — it is a
-        photograph of a trainer's body, not a logo.
-        """
+        """Stream the example to a signed-in user."""
         example = self.get_object()
         if not example.image:
             raise Http404
-        return stream_private_image(
-            example.image, f"example-{example.pose}", cache_control="private, max-age=600"
-        )
+        return stream_private_image(example.image, f"example-{example.pose}")

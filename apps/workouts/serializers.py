@@ -4,7 +4,13 @@ from rest_framework import serializers
 
 from apps.moves.models import Move
 from apps.moves.serializers import MoveListSerializer
-from apps.plan_assignments import AssignableMemberField
+from apps.plan_assignment_fees import ASSIGNMENT_FEE_FIELDS
+from apps.plan_assignments import (
+    AVAILABLE,
+    AssignableMemberField,
+    PlanAssignmentSerializer,
+    StaffPlanAssignmentSerializer,
+)
 from apps.plan_suggestion_fields import SuggestionIntegerField, SuggestionObjectSerializer
 
 from .models import (
@@ -309,7 +315,7 @@ class WorkoutPlanSerializer(serializers.ModelSerializer):
         return plan
 
 
-class WorkoutAssignmentListSerializer(serializers.ModelSerializer):
+class WorkoutAssignmentListSerializer(StaffPlanAssignmentSerializer):
     """Staff-facing view of an assignment — light on purpose. The full
     nested plan (warmup/days/daily) is only needed on the member's own
     screen; here we just want to know who has what, so this stays flat
@@ -324,7 +330,7 @@ class WorkoutAssignmentListSerializer(serializers.ModelSerializer):
         model = WorkoutAssignment
         fields = [
             "id", "plan", "plan_name", "user", "user_full_name", "user_username",
-            "assigned_by", "status", "assigned_at",
+            "assigned_by", "status", "assigned_at", "plan_retired", *ASSIGNMENT_FEE_FIELDS,
         ]
         read_only_fields = ["id", "plan", "user", "assigned_by", "assigned_at"]
 
@@ -332,7 +338,7 @@ class WorkoutAssignmentListSerializer(serializers.ModelSerializer):
         return obj.user.get_full_name() or obj.user.username
 
 
-class WorkoutAssignmentSerializer(serializers.ModelSerializer):
+class WorkoutAssignmentSerializer(PlanAssignmentSerializer):
     """Used both to assign a plan (POST {"user": <id>}) and to list a
     member's assigned plans in full detail via /api/my-workout-plans/."""
 
@@ -346,12 +352,12 @@ class WorkoutAssignmentSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = WorkoutAssignment
-        fields = ["id", "plan_detail", "user", "assigned_by", "status", "active_day", "assigned_at"]
+        fields = ["id", "plan_detail", "user", "assigned_by", "status", "active_day", "assigned_at", *ASSIGNMENT_FEE_FIELDS]
         read_only_fields = ["id", "assigned_by", "assigned_at", "plan_detail", "active_day"]
 
     def get_active_day(self, obj):
         day = obj.active_day()
-        return WorkoutDaySerializer(day).data if day else None
+        return WorkoutDaySerializer(day, context=self.context).data if day else None
 
 
 class WorkoutSessionSerializer(serializers.ModelSerializer):
@@ -369,6 +375,17 @@ class WorkoutSessionSerializer(serializers.ModelSerializer):
             "moves_done", "moves_total", "total_sets", "total_reps",
         ]
         read_only_fields = fields
+
+    def to_representation(self, session):
+        data = super().to_representation(session)
+        plan_access = self.context["plan_access"]
+        assignment = session.assignment
+        access_status = plan_access.status(assignment) if assignment and assignment.user_id == session.user_id else None
+        data["access_status"] = access_status
+        if access_status != AVAILABLE:
+            data["plan_name"] = ""
+            data["day_name"] = ""
+        return data
 
 
 class FinishWorkoutDaySerializer(serializers.Serializer):

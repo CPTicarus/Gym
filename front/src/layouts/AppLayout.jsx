@@ -3,7 +3,7 @@ import { NavLink, Outlet, useLocation } from "react-router-dom";
 
 import { getChatUnread } from "../api/chat.js";
 import { getSystemResources } from "../api/systemAdmin.js";
-import { LogOutIcon, MenuIcon, MoonIcon, SunIcon, XIcon } from "../components/common/icons.jsx";
+import { LockIcon, LogOutIcon, MenuIcon, MoonIcon, SunIcon, XIcon } from "../components/common/icons.jsx";
 import StatusLight from "../components/common/StatusLight.jsx";
 import UnreadChatIndicator, { UNREAD_CHAT_LABEL } from "../components/common/UnreadChatIndicator.jsx";
 import { NAV_ITEMS } from "../constants/navigation.js";
@@ -30,9 +30,10 @@ export default function AppLayout() {
   const [resourceStatus, setResourceStatus] = useState(null);
 
   const items = NAV_ITEMS.filter((item) => item.roles.includes(role));
-  const canChat = items.some((item) => item.to === "/chat");
+  const memberAccessLocked = user?.member_access_locked === true;
+  const canPollChat = !memberAccessLocked && items.some((item) => item.to === "/chat");
   const userId = user?.id;
-  const hasUnread = canChat && unreadStatus?.userId === userId && unreadStatus?.unread === true;
+  const hasUnread = canPollChat && unreadStatus?.userId === userId && unreadStatus?.unread === true;
   const loadChatUnread = useCallback(async (signal) => {
     try {
       const unread = await getChatUnread(signal);
@@ -41,7 +42,7 @@ export default function AppLayout() {
       // Keep the last known status until polling succeeds again.
     }
   }, [userId]);
-  const refreshChatUnread = useVisiblePolling(loadChatUnread, { enabled: canChat && userId != null });
+  const refreshChatUnread = useVisiblePolling(loadChatUnread, { enabled: canPollChat && userId != null });
   const chatUnreadContext = useMemo(() => ({ refreshChatUnread, isDrawerOpen }), [refreshChatUnread, isDrawerOpen]);
 
   const isAdmin = role === "admin" && userId != null;
@@ -67,14 +68,25 @@ export default function AppLayout() {
   const menuAlert = storageLow ? LOW_DISK_LABEL : hasUnread ? UNREAD_CHAT_LABEL : null;
 
   const navLinkClass = ({ isActive }) => `nav-link${isActive ? " is-active" : ""}`;
-  const navLinks = items.map(({ to, label, Icon }) => (
-    <NavLink key={to} to={to} className={navLinkClass} onClick={() => setIsDrawerOpen(false)}>
-      <Icon size={18} />
-      <span>{label}</span>
-      {to === "/chat" && hasUnread && <UnreadChatIndicator className="ms-auto" />}
-      {to === "/system-settings" && storageLow && <StatusLight label={LOW_DISK_LABEL} tone="warning" className="ms-auto" />}
-    </NavLink>
-  ));
+  const navLinks = items.map(({ to, label, Icon, requiresActiveMembership, requiresMemberAccess }) => {
+    const isLocked = role === "member" && (
+      (requiresActiveMembership && !user?.is_membership_active) || (requiresMemberAccess && memberAccessLocked)
+    );
+    return (
+      <NavLink key={to} to={to} className={navLinkClass} onClick={() => setIsDrawerOpen(false)}>
+        <Icon size={18} />
+        <span>{label}</span>
+        {isLocked && (
+          <span className="ms-auto" title="نیازمند عضویت فعال">
+            <LockIcon size={15} />
+            <span className="sr-only">نیازمند عضویت فعال</span>
+          </span>
+        )}
+        {to === "/chat" && hasUnread && <UnreadChatIndicator className="ms-auto" />}
+        {to === "/system-settings" && storageLow && <StatusLight label={LOW_DISK_LABEL} tone="warning" className="ms-auto" />}
+      </NavLink>
+    );
+  });
 
   // Close the drawer whenever the route changes (e.g. after tapping a link).
   useEffect(() => {

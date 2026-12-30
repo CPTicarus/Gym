@@ -20,16 +20,16 @@ export const NAV_ITEMS = [
 
   // Members get read-only views of what's been assigned to them; staff get
   // the builders. Different routes, so both can sit in one nav list.
-  { to: "/my-plans", label: "برنامه من", Icon: ClipboardIcon, roles: ["member"] },
-  { to: "/my-diet", label: "تغذیه من", Icon: UtensilsIcon, roles: ["member"] },
+  { to: "/my-plans", label: "برنامه من", Icon: ClipboardIcon, roles: ["member"], requiresActiveMembership: true },
+  { to: "/my-diet", label: "تغذیه من", Icon: UtensilsIcon, roles: ["member"], requiresActiveMembership: true },
   // Shown to every member even though most have no protocol — the page
   // explains that having none is normal, which is better than a link that
   // silently appears only for the few who do.
-  { to: "/my-supplements", label: "مکمل من", Icon: FlaskIcon, roles: ["member"] },
+  { to: "/my-supplements", label: "مکمل من", Icon: FlaskIcon, roles: ["member"], requiresActiveMembership: true },
   { to: "/my-body", label: "بدن من", Icon: HeartPulseIcon, roles: ["member"] },
-  { to: "/chat", label: "گفت‌وگوها", Icon: MessageIcon, roles: ["member", "trainer"] },
+  { to: "/chat", label: "گفت‌وگوها", Icon: MessageIcon, roles: ["member", "trainer"], requiresMemberAccess: true },
 
-  { to: "/moves", label: "حرکات", Icon: DumbbellIcon, roles: ["member", "trainer", "admin"] },
+  { to: "/moves", label: "حرکات", Icon: DumbbellIcon, roles: ["member", "trainer", "admin"], requiresMemberAccess: true },
   { to: "/plans", label: "برنامه‌ها", Icon: ClipboardIcon, roles: ["trainer", "admin"] },
   // The food library sits in front of the diet builder the way moves sit in
   // front of plans: build the library, then build plans from it. Staff
@@ -44,6 +44,7 @@ export const NAV_ITEMS = [
     to: "/blog",
     label: "بلاگ",
     Icon: NewspaperIcon,
+    requiresMemberAccess: true,
     roles: ["member", "trainer", "admin", "accounting"],
   },
   {
@@ -55,7 +56,6 @@ export const NAV_ITEMS = [
   { to: "/system-settings", label: "تنظیمات سیستم", Icon: SettingsIcon, roles: ["admin"] },
 ];
 
-// Staff roles land on the user dashboard; members land on their own plan.
 export function getRoleHome(role) {
   return role === "member" ? "/my-plans" : "/dashboard";
 }

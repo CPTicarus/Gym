@@ -1,5 +1,7 @@
 from django.contrib import admin
 
+from apps.plan_assignment_fees import AssignmentFeeAdminMixin
+
 from .models import AllowedFood, DietAssignment, DietDay, DietItem, DietPlan, Food, Meal
 
 
@@ -55,7 +57,7 @@ class MealAdmin(admin.ModelAdmin):
 
 
 @admin.register(DietAssignment)
-class DietAssignmentAdmin(admin.ModelAdmin):
+class DietAssignmentAdmin(AssignmentFeeAdminMixin, admin.ModelAdmin):
     list_display = ["plan", "user", "status", "assigned_by", "assigned_at"]
     list_filter = ["status"]
     search_fields = ["plan__name", "user__username", "user__email"]

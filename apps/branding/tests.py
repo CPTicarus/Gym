@@ -10,7 +10,7 @@ from django.contrib.auth import get_user_model
 from django.core.cache import cache
 from django.test import SimpleTestCase, override_settings
 from django.utils import timezone
-from rest_framework.test import APITestCase
+from rest_framework.test import APIClient, APITestCase
 
 from apps.accounts.models import BodyMeasurement, HealthCondition, User
 from apps.diet.models import AllowedFood, DietAssignment, DietDay, DietItem, DietPlan, Food, Meal
@@ -107,6 +107,84 @@ class BrandingTests(APITestCase):
                 response = self.client.patch(self.url, {"name": "Demo", **invalid}, format="json")
                 self.assertEqual(response.status_code, 400)
         self.assertFalse(GymBranding.objects.exists())
+
+
+class MembershipPolicyTests(APITestCase):
+    url = "/api/config/membership-policy/"
+    defaults = {
+        "self_signup_enabled": True,
+        "allow_unpaid_feature_access": True,
+        "plans_included_in_membership": True,
+        "member_chooses_trainer": True,
+    }
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.admin = User.objects.create(username="boss", national_id="0012345670", role=User.Role.ADMIN)
+
+    def test_only_admins_can_read_or_update_membership_policy(self):
+        change = {"allow_unpaid_feature_access": False}
+        self.assertEqual(self.client.get(self.url).status_code, 401)
+        self.assertEqual(self.client.patch(self.url, change, format="json").status_code, 401)
+        for index, role in enumerate((User.Role.MEMBER, User.Role.TRAINER, User.Role.ACCOUNTING)):
+            with self.subTest(role=role):
+                actor = User.objects.create(username=role, national_id=f"001234567{index + 1}", role=role)
+                self.client.force_authenticate(actor)
+                self.assertEqual(self.client.get(self.url).status_code, 403)
+                self.assertEqual(self.client.patch(self.url, change, format="json").status_code, 403)
+        self.assertFalse(GymBranding.objects.exists())
+
+    def test_defaults_are_available_to_admins_before_the_singleton_is_saved(self):
+        self.client.force_authenticate(self.admin)
+        response = self.client.get(self.url)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data, self.defaults)
+        self.assertFalse(GymBranding.objects.exists())
+
+    def test_invalid_changes_leave_policy_untouched(self):
+        self.client.force_authenticate(self.admin)
+        GymBranding.objects.create(pk=1)
+        for invalid in (
+            {"allow_unpaid_feature_access": None},
+            {"member_chooses_trainer": "unknown"},
+            {"member_signup": "staff"},
+        ):
+            with self.subTest(invalid=invalid):
+                response = self.client.patch(self.url, {"self_signup_enabled": False, **invalid}, format="json")
+                self.assertEqual(response.status_code, 400)
+        self.assertEqual(self.client.get(self.url).data, self.defaults)
+
+    def test_partial_policy_writes_preserve_each_other_branding_and_chat(self):
+        self.client.force_authenticate(self.admin)
+        second_admin = User.objects.create(username="other-boss", national_id="0012345679", role=User.Role.ADMIN)
+        other_client = APIClient()
+        other_client.force_authenticate(second_admin)
+        self.assertEqual(other_client.get(self.url).data, self.defaults)
+
+        branding = {"name": "Demo Club"}
+        chat_media = {"chat_media_max_size_mb": 39, "chat_media_retention_days": None}
+        self.assertEqual(self.client.patch("/api/config/branding/", branding, format="json").status_code, 200)
+        self.assertEqual(other_client.patch("/api/config/chat-media/", chat_media, format="json").status_code, 200)
+
+        first_change = {"self_signup_enabled": False, "member_chooses_trainer": False}
+        response = self.client.patch(self.url, first_change, format="json")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data, {**self.defaults, **first_change})
+        second_change = {"allow_unpaid_feature_access": False, "plans_included_in_membership": False}
+        response = other_client.patch(self.url, second_change, format="json")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data, {**first_change, **second_change})
+        self.assertEqual(self.client.get(self.url).data, {**first_change, **second_change})
+        self.assertEqual(GymBranding.objects.count(), 1)
+
+        self.client.force_authenticate(None)
+        public = self.client.get("/api/config/").data
+        self.assertIs(public["self_signup_enabled"], False)
+        self.assertIs(public["member_chooses_trainer"], False)
+        self.assertIs(public["plans_included_in_membership"], False)
+        self.assertEqual(public["member_signup"], "staff")
+        self.assertEqual(public["branding"], branding)
+        self.assertEqual(public["chat_media"], chat_media)
 
 
 class PlanSuggestionTests(APITestCase):

@@ -1,17 +1,18 @@
 from django.db import transaction
 from django.db.models import ProtectedError
 from django_filters.rest_framework import DjangoFilterBackend
-from rest_framework import generics, permissions, status, viewsets
+from rest_framework import status, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import ValidationError
 from rest_framework.filters import SearchFilter
 from rest_framework.generics import get_object_or_404
 from rest_framework.response import Response
 
-from apps.accounts.permissions import IsTrainerOrAdmin, PlansUnlocked
+from apps.accounts.permissions import IsTrainerOrAdmin, MemberAccessAllowed
 from apps.moves.permissions import IsTrainerOrAdminOrReadOnly
 from apps.pagination import LibraryPagination
-from apps.plan_assignments import StaffPlanAssignmentViewSet
+from apps.plan_assignment_fees import RetirablePlanViewMixin
+from apps.plan_assignments import MemberPlanListView, StaffPlanAssignmentViewSet, create_plan_assignment
 from apps.plan_copy import copy_name
 
 from .models import AllowedFood, DietAssignment, DietDay, DietItem, DietPlan, Food, Meal
@@ -37,9 +38,9 @@ class FoodViewSet(viewsets.ModelViewSet):
     The food library — what each food is, per serving. Diet plans point at
     these and say only how much.
 
-      GET    /api/foods/            any authenticated user
+      GET    /api/foods/            authenticated user with app access
       POST   /api/foods/            trainer/admin
-      GET    /api/foods/{id}/       any authenticated user
+      GET    /api/foods/{id}/       authenticated user with app access
       PATCH  /api/foods/{id}/       trainer/admin
       DELETE /api/foods/{id}/       trainer/admin — 409 while a plan uses it
 
@@ -51,7 +52,7 @@ class FoodViewSet(viewsets.ModelViewSet):
 
     queryset = Food.objects.all()
     serializer_class = FoodSerializer
-    permission_classes = [IsTrainerOrAdminOrReadOnly]
+    permission_classes = [IsTrainerOrAdminOrReadOnly, MemberAccessAllowed]
     pagination_class = LibraryPagination
     filter_backends = [DjangoFilterBackend, SearchFilter]
     filterset_fields = ["category"]
@@ -90,7 +91,7 @@ class FoodViewSet(viewsets.ModelViewSet):
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 
-class DietPlanViewSet(viewsets.ModelViewSet):
+class DietPlanViewSet(RetirablePlanViewMixin, viewsets.ModelViewSet):
     """
     Trainer/admin-only management of diet plans. Members never hit this
     directly — they read their own plans via /api/my-diet-plans/.
@@ -192,18 +193,7 @@ class DietPlanViewSet(viewsets.ModelViewSet):
     def assign(self, request, pk=None):
         plan = self.get_object()
         serializer = DietAssignmentSerializer(data=request.data, context=self.get_serializer_context())
-        serializer.is_valid(raise_exception=True)
-
-        # A member has one active diet plan at a time (DietAssignment.save
-        # enforces this by auto-completing the rest) — captured here just so
-        # the response can tell the caller a previous plan was archived.
-        replaced = DietAssignment.objects.filter(
-            user=serializer.validated_data["user"], status=DietAssignment.Status.ACTIVE
-        ).select_related("plan").first()
-
-        serializer.save(plan=plan, assigned_by=request.user)
-        data = dict(serializer.data)
-        data["previous_plan_archived"] = replaced.plan.name if replaced else None
+        data = create_plan_assignment(plan, serializer, request.user)
         return Response(data, status=status.HTTP_201_CREATED)
 
 
@@ -218,11 +208,15 @@ class MealViewSet(viewsets.ModelViewSet):
         # scoping by both plan_pk and day_pk means a mismatched URL 404s
         # instead of silently exposing another plan's day
         return Meal.objects.filter(
-            day_id=self.kwargs["day_pk"], day__plan_id=self.kwargs["plan_pk"]
+            day_id=self.kwargs["day_pk"], day__plan_id=self.kwargs["plan_pk"],
+            day__plan__retired_at__isnull=True,
         ).prefetch_related("items__food")
 
     def perform_create(self, serializer):
-        day = get_object_or_404(DietDay, pk=self.kwargs["day_pk"], plan_id=self.kwargs["plan_pk"])
+        day = get_object_or_404(
+            DietDay, pk=self.kwargs["day_pk"], plan_id=self.kwargs["plan_pk"],
+            plan__retired_at__isnull=True,
+        )
         serializer.save(day=day)
 
 
@@ -236,11 +230,15 @@ class DietItemViewSet(viewsets.ModelViewSet):
         # scoping by both plan_pk and meal_pk means a mismatched URL 404s
         # instead of silently exposing another plan's meal
         return DietItem.objects.filter(
-            meal_id=self.kwargs["meal_pk"], meal__day__plan_id=self.kwargs["plan_pk"]
+            meal_id=self.kwargs["meal_pk"], meal__day__plan_id=self.kwargs["plan_pk"],
+            meal__day__plan__retired_at__isnull=True,
         ).select_related("food")
 
     def perform_create(self, serializer):
-        meal = get_object_or_404(Meal, pk=self.kwargs["meal_pk"], day__plan_id=self.kwargs["plan_pk"])
+        meal = get_object_or_404(
+            Meal, pk=self.kwargs["meal_pk"], day__plan_id=self.kwargs["plan_pk"],
+            day__plan__retired_at__isnull=True,
+        )
         serializer.save(meal=meal)
 
 
@@ -252,10 +250,12 @@ class AllowedFoodViewSet(viewsets.ModelViewSet):
     permission_classes = [IsTrainerOrAdmin]
 
     def get_queryset(self):
-        return AllowedFood.objects.filter(plan_id=self.kwargs["plan_pk"]).select_related("food")
+        return AllowedFood.objects.filter(
+            plan_id=self.kwargs["plan_pk"], plan__retired_at__isnull=True
+        ).select_related("food")
 
     def perform_create(self, serializer):
-        plan = get_object_or_404(DietPlan, pk=self.kwargs["plan_pk"])
+        plan = get_object_or_404(DietPlan, pk=self.kwargs["plan_pk"], retired_at__isnull=True)
         # A weekly plan says what to eat meal by meal; a list of allowed
         # foods on top of that would be a second, contradicting answer.
         if plan.kind != DietPlan.Kind.ALLOWED:
@@ -277,22 +277,7 @@ class DietAssignmentViewSet(StaffPlanAssignmentViewSet):
     serializer_class = DietAssignmentListSerializer
 
 
-class MyDietPlansView(generics.ListAPIView):
-    """A member's own assigned diet plans, full detail (meals + items).
-
-      GET /api/my-diet-plans/
-      GET /api/my-diet-plans/?status=active
-
-    402 instead, in a self sign-up gym, until the member has paid
-    (PlansUnlocked).
-    """
-
+class MyDietPlansView(MemberPlanListView):
     serializer_class = DietAssignmentSerializer
-    permission_classes = [permissions.IsAuthenticated, PlansUnlocked]
-    filter_backends = [DjangoFilterBackend]
-    filterset_fields = ["status"]
-
-    def get_queryset(self):
-        return DietAssignment.objects.filter(user=self.request.user).select_related(
-            "plan", "assigned_by"
-        ).prefetch_related(*(f"plan__{path}" for path in PLAN_PREFETCH))
+    queryset = DietAssignment.objects.select_related("plan", "assigned_by")
+    plan_prefetch = tuple(f"plan__{path}" for path in PLAN_PREFETCH)

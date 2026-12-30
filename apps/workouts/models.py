@@ -3,6 +3,8 @@ from django.core.exceptions import ValidationError
 from django.core.validators import MinValueValidator
 from django.db import models
 
+from apps.plan_assignment_models import AssignmentFeeModel, RetirablePlan
+
 from apps.moves.models import Move
 
 
@@ -29,7 +31,7 @@ class _ExerciseAmountMixin:
         validate_exercise_amount(sets, self.reps, self.duration_seconds, self.reps_per_set, self.seconds_per_set)
 
 
-class WorkoutPlan(models.Model):
+class WorkoutPlan(RetirablePlan):
     """A named plan (e.g. 'Beginner Push/Pull/Legs') built from 3 sections:
     warmup, days (however many the split needs), and daily items that
     repeat every day regardless of which day it is (e.g. planks).
@@ -93,7 +95,7 @@ class WorkoutPlan(models.Model):
         )
 
 
-class WorkoutAssignment(models.Model):
+class WorkoutAssignment(AssignmentFeeModel):
     """Who currently has this plan, and its lifecycle for that person.
     Kept separate from WorkoutPlan so one plan/template can be handed to
     many members, each tracked independently."""
@@ -103,7 +105,7 @@ class WorkoutAssignment(models.Model):
         PAUSED = "paused", "Paused"
         COMPLETED = "completed", "Completed"
 
-    plan = models.ForeignKey(WorkoutPlan, related_name="assignments", on_delete=models.CASCADE)
+    plan = models.ForeignKey(WorkoutPlan, related_name="assignments", on_delete=models.PROTECT)
     user = models.ForeignKey(
         settings.AUTH_USER_MODEL, related_name="workout_assignments", on_delete=models.CASCADE
     )
@@ -120,7 +122,7 @@ class WorkoutAssignment(models.Model):
     )
     assigned_at = models.DateTimeField(auto_now_add=True)
 
-    class Meta:
+    class Meta(AssignmentFeeModel.Meta):
         ordering = ["-assigned_at"]
 
     def __str__(self):

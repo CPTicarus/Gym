@@ -3,9 +3,11 @@ import re
 from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.core.validators import FileExtensionValidator
+from django.db.models.fields.files import FieldFile
 from django.db import models
 from django.db.models.signals import post_delete
 from django.dispatch import receiver
+from django.urls import reverse
 
 ALLOWED_MEDIA_EXTENSIONS = ["jpg", "jpeg", "png", "gif", "webp", "mp4", "mov", "webm"]
 
@@ -92,6 +94,13 @@ class Move(models.Model):
         return self.name
 
 
+class MoveDemoFile(FieldFile):
+    @property
+    def url(self):
+        self._require_file()
+        return reverse("move-media-file", kwargs={"move_pk": self.instance.move_id, "pk": self.instance.pk})
+
+
 class MoveMedia(models.Model):
     """One image or video demonstrating a move. A move can have several
     (e.g. 3 form-check photos + 1 video), ordered for display.
@@ -135,6 +144,7 @@ class MoveMedia(models.Model):
             validate_media_size,
         ],
     )
+    file.attr_class = MoveDemoFile
     external_url = models.URLField(blank=True)
     caption = models.CharField(max_length=255, blank=True)
     order = models.PositiveIntegerField(default=0)

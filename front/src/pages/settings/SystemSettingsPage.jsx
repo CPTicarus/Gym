@@ -3,6 +3,7 @@ import { useState } from "react";
 import { COLOR_LABELS, DEFAULT_BRANDING } from "../../config/brand.js";
 import { useAppConfig } from "../../hooks/useAppConfig.js";
 import ChatMediaSettingsForm from "./ChatMediaSettingsForm.jsx";
+import MembershipPolicyForm from "./MembershipPolicyForm.jsx";
 import PaletteEditor from "./PaletteEditor.jsx";
 import PlanSuggestionSettings from "./PlanSuggestionSettings.jsx";
 import ServerBackupsPanel from "./ServerBackupsPanel.jsx";
@@ -132,6 +133,7 @@ export default function SystemSettingsPage() {
       <div className="mt-4 space-y-6">
         <ServerResourcesPanel />
         <ServerBackupsPanel />
+        <MembershipPolicyForm />
         <PlanSuggestionSettings />
         {!isLoaded ? <p role="status">در حال بارگذاری تنظیمات باشگاه…</p> : hasBranding ? (
           <>

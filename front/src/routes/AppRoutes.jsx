@@ -28,7 +28,6 @@ import SystemSettingsPage from "../pages/settings/SystemSettingsPage.jsx";
 import SupplementBuilderPage from "../pages/supplements/SupplementBuilderPage.jsx";
 import SupplementListPage from "../pages/supplements/SupplementListPage.jsx";
 import UserDetailPage from "../pages/users/UserDetailPage.jsx";
-import PlansGate from "./PlansGate.jsx";
 import ProtectedRoute from "./ProtectedRoute.jsx";
 
 // Index route ("/") sends each role to its own home instead of a fixed
@@ -49,17 +48,17 @@ export default function AppRoutes() {
         <Route element={<AppLayout />}>
           <Route index element={<RoleHome />} />
 
+          <Route path="/settings" element={<SettingsPage />} />
+
           <Route element={<ProtectedRoute allowedRoles={["admin"]} />}>
             <Route path="/system-settings" element={<SystemSettingsPage />} />
           </Route>
 
-          {/* Staff-only: user dashboard */}
           <Route element={<ProtectedRoute allowedRoles={["trainer", "admin", "accounting"]} />}>
             <Route path="/dashboard" element={<DashboardPage />} />
             <Route path="/users/:userId" element={<UserDetailPage />} />
           </Route>
 
-          {/* Trainer/admin: plan + diet builders */}
           <Route element={<ProtectedRoute allowedRoles={["trainer", "admin"]} />}>
             <Route path="/plans" element={<PlanListPage />} />
             <Route path="/plans/:planId" element={<PlanBuilderPage />} />
@@ -74,33 +73,28 @@ export default function AppRoutes() {
             <Route path="/blog/:postId/edit" element={<BlogFormPage />} />
           </Route>
 
-          {/* Admin + accounting only */}
           <Route element={<ProtectedRoute allowedRoles={["admin", "accounting"]} />}>
             <Route path="/accounting" element={<AccountingPage />} />
           </Route>
 
-          <Route element={<ProtectedRoute allowedRoles={["member", "trainer"]} />}>
-            <Route path="/chat/:partnerId?" element={<ChatPage />} />
-          </Route>
-
-          {/* Member-facing read-only views of what's assigned to them */}
           <Route element={<ProtectedRoute allowedRoles={["member"]} />}>
-            {/* Closed until paid in a self sign-up gym; see PlansGate. */}
-            <Route element={<PlansGate />}>
+            <Route path="/my-body" element={<MyBodyPage />} />
+            <Route element={<ProtectedRoute requireMemberAccess />}>
               <Route path="/my-plans" element={<MyWorkoutPlansPage />} />
               <Route path="/my-plans/session/:assignmentId" element={<GymSessionPage />} />
               <Route path="/my-diet" element={<MyDietPlansPage />} />
               <Route path="/my-supplements" element={<MySupplementsPage />} />
             </Route>
-            {/* Never locked: measurements are what the plan is written from. */}
-            <Route path="/my-body" element={<MyBodyPage />} />
           </Route>
 
-          {/* Open to every authenticated role */}
-          <Route path="/settings" element={<SettingsPage />} />
-          <Route path="/moves" element={<MoveListPage />} />
-          <Route path="/blog" element={<BlogListPage />} />
-          <Route path="/blog/:postId" element={<BlogPostPage />} />
+          <Route element={<ProtectedRoute requireMemberAccess />}>
+            <Route element={<ProtectedRoute allowedRoles={["member", "trainer"]} />}>
+              <Route path="/chat/:partnerId?" element={<ChatPage />} />
+            </Route>
+            <Route path="/moves" element={<MoveListPage />} />
+            <Route path="/blog" element={<BlogListPage />} />
+            <Route path="/blog/:postId" element={<BlogPostPage />} />
+          </Route>
         </Route>
       </Route>
 

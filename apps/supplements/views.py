@@ -1,13 +1,14 @@
 from django.db import transaction
 from django_filters.rest_framework import DjangoFilterBackend
-from rest_framework import generics, permissions, status, viewsets
+from rest_framework import status, viewsets
 from rest_framework.decorators import action
 from rest_framework.filters import SearchFilter
 from rest_framework.generics import get_object_or_404
 from rest_framework.response import Response
 
-from apps.accounts.permissions import IsTrainerOrAdmin, PlansUnlocked
-from apps.plan_assignments import StaffPlanAssignmentViewSet
+from apps.accounts.permissions import IsTrainerOrAdmin
+from apps.plan_assignment_fees import RetirablePlanViewMixin
+from apps.plan_assignments import MemberPlanListView, StaffPlanAssignmentViewSet, create_plan_assignment
 from apps.plan_copy import copy_name
 
 from .models import SupplementAssignment, SupplementItem, SupplementPlan
@@ -20,7 +21,7 @@ from .serializers import (
 )
 
 
-class SupplementPlanViewSet(viewsets.ModelViewSet):
+class SupplementPlanViewSet(RetirablePlanViewMixin, viewsets.ModelViewSet):
     """
     Trainer/admin-only management of supplement protocols. Members never
     hit this directly — they read their own via /api/my-supplement-plans/.
@@ -89,22 +90,7 @@ class SupplementPlanViewSet(viewsets.ModelViewSet):
     def assign(self, request, pk=None):
         plan = self.get_object()
         serializer = SupplementAssignmentSerializer(data=request.data, context=self.get_serializer_context())
-        serializer.is_valid(raise_exception=True)
-
-        # One active protocol per member (SupplementAssignment.save
-        # enforces it) — captured here so the response can name the one it
-        # archived, rather than a protocol silently disappearing.
-        replaced = (
-            SupplementAssignment.objects.filter(
-                user=serializer.validated_data["user"], status=SupplementAssignment.Status.ACTIVE
-            )
-            .select_related("plan")
-            .first()
-        )
-
-        serializer.save(plan=plan, assigned_by=request.user)
-        data = dict(serializer.data)
-        data["previous_plan_archived"] = replaced.plan.name if replaced else None
+        data = create_plan_assignment(plan, serializer, request.user)
         return Response(data, status=status.HTTP_201_CREATED)
 
 
@@ -116,10 +102,12 @@ class SupplementItemViewSet(viewsets.ModelViewSet):
     permission_classes = [IsTrainerOrAdmin]
 
     def get_queryset(self):
-        return SupplementItem.objects.filter(plan_id=self.kwargs["plan_pk"])
+        return SupplementItem.objects.filter(
+            plan_id=self.kwargs["plan_pk"], plan__retired_at__isnull=True
+        )
 
     def perform_create(self, serializer):
-        plan = get_object_or_404(SupplementPlan, pk=self.kwargs["plan_pk"])
+        plan = get_object_or_404(SupplementPlan, pk=self.kwargs["plan_pk"], retired_at__isnull=True)
         serializer.save(plan=plan)
 
 
@@ -137,28 +125,7 @@ class SupplementAssignmentViewSet(StaffPlanAssignmentViewSet):
     serializer_class = SupplementAssignmentListSerializer
 
 
-class MySupplementPlansView(generics.ListAPIView):
-    """A member's own protocols, full detail.
-
-    An empty list is the expected answer for most members rather than a
-    gap to fill — a supplement protocol is something only a few people
-    are given.
-
-      GET /api/my-supplement-plans/
-      GET /api/my-supplement-plans/?status=active
-
-    402 instead, in a self sign-up gym, until the member has paid
-    (PlansUnlocked).
-    """
-
+class MySupplementPlansView(MemberPlanListView):
     serializer_class = SupplementAssignmentSerializer
-    permission_classes = [permissions.IsAuthenticated, PlansUnlocked]
-    filter_backends = [DjangoFilterBackend]
-    filterset_fields = ["status"]
-
-    def get_queryset(self):
-        return (
-            SupplementAssignment.objects.filter(user=self.request.user)
-            .select_related("plan", "assigned_by")
-            .prefetch_related("plan__items")
-        )
+    queryset = SupplementAssignment.objects.select_related("plan", "assigned_by")
+    plan_prefetch = ("plan__items",)

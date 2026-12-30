@@ -1,8 +1,10 @@
 from django.conf import settings
 from django.db import models
 
+from apps.plan_assignment_models import AssignmentFeeModel, RetirablePlan
 
-class SupplementPlan(models.Model):
+
+class SupplementPlan(RetirablePlan):
     """What a member takes alongside training — protein powder, creatine,
     vitamins, whatever the trainer has decided on.
 
@@ -71,7 +73,7 @@ class SupplementItem(models.Model):
         return f"{self.plan.name}: {self.name}"
 
 
-class SupplementAssignment(models.Model):
+class SupplementAssignment(AssignmentFeeModel):
     """Who is on this protocol. Mirrors WorkoutAssignment and
     DietAssignment so all three behave identically from the frontend."""
 
@@ -80,7 +82,7 @@ class SupplementAssignment(models.Model):
         PAUSED = "paused", "Paused"
         COMPLETED = "completed", "Completed"
 
-    plan = models.ForeignKey(SupplementPlan, related_name="assignments", on_delete=models.CASCADE)
+    plan = models.ForeignKey(SupplementPlan, related_name="assignments", on_delete=models.PROTECT)
     user = models.ForeignKey(
         settings.AUTH_USER_MODEL, related_name="supplement_assignments", on_delete=models.CASCADE
     )
@@ -90,7 +92,7 @@ class SupplementAssignment(models.Model):
     status = models.CharField(max_length=10, choices=Status.choices, default=Status.ACTIVE)
     assigned_at = models.DateTimeField(auto_now_add=True)
 
-    class Meta:
+    class Meta(AssignmentFeeModel.Meta):
         ordering = ["-assigned_at"]
 
     def __str__(self):

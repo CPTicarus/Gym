@@ -9,13 +9,8 @@ export const EXTEND_DAYS = 30;
 /**
  * "+۳۰ روز": a month more on a member's membership, for when they've paid.
  *
- * It asks first, because this is money, and the question says where the
- * days will count from — after the current end date while the membership
- * is running, from today once it has lapsed. That rule is the server's
- * (User.extend_membership); the question only reads is_membership_active,
- * and the new end date reported afterwards is the one the server saved,
- * not a prediction. Disabled while the request is out, so a double-click
- * can't add two months.
+ * Confirm the extension and show the dates returned by the server.
+ * Disable the button during the request to prevent a duplicate submission.
  *
  * `onExtended(updatedUser)` on success; `onError(message)` on failure.
  */
@@ -25,9 +20,7 @@ export default function ExtendMembershipButton({ member, onExtended, onError }) 
 
   async function handleClick() {
     const name = fullName(member);
-    const question = member.is_membership_active
-      ? `${days} روز به عضویت «${name}» اضافه شود؟\nاز پایان فعلی (${formatDate(member.membership_end_date)}) حساب می‌شود.`
-      : `عضویت «${name}» فعال نیست؛ ${days} روز از امروز حساب می‌شود.\nادامه می‌دهید؟`;
+    const question = `${days} روز به عضویت «${name}» اضافه شود؟`;
     if (!window.confirm(question)) return;
 
     setIsBusy(true);
@@ -55,7 +48,7 @@ export default function ExtendMembershipButton({ member, onExtended, onError }) 
 
 /** The line to show once it's done: how long, and until when. */
 export function extendedMessage(updated) {
-  return `${toPersianDigits(EXTEND_DAYS)} روز اضافه شد — عضویت «${fullName(updated)}» تا ${formatDate(
+  return `${toPersianDigits(EXTEND_DAYS)} روز به عضویت «${fullName(updated)}» اضافه شد. تاریخ پایان عضویت ${formatDate(
     updated.membership_end_date
-  )} معتبر است.`;
+  )} است.`;
 }

@@ -27,9 +27,12 @@ const FIELD_LABELS = {
   password_confirm: "تکرار رمز عبور",
 };
 
+const TRAINER_CHOICE_CLOSED = "باشگاه مربی شما را تعیین می‌کند. برای ادامه دوباره ثبت‌نام را بزنید.";
+
 function formatApiError(data) {
   if (typeof data === "string") return data;
-  const [field, value] = Object.entries(data)[0];
+  const [field, value] = Object.entries(data)[0] ?? [];
+  if (!field) return "مشکلی در ثبت‌نام پیش آمد. دوباره تلاش کنید.";
   const message = Array.isArray(value) ? value[0] : String(value);
   return FIELD_LABELS[field] ? `${FIELD_LABELS[field]}: ${message}` : message;
 }
@@ -46,17 +49,9 @@ function todayIso() {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 }
 
-/**
- * Self sign-up, in a gym set up for it (MEMBER_SIGNUP=self). Anywhere else
- * this page sends people to the login screen, and the server refuses the
- * request in any case.
- *
- * A new account lands on "my body", since measurements are what the
- * trainer writes the plan from.
- */
 export default function SignupPage() {
-  const { login, isAuthenticated, role } = useAuth();
-  const { isSelfSignup, isLoaded } = useAppConfig();
+  const { login, isAuthenticated, isLoading, role } = useAuth();
+  const { isSelfSignup, memberChoosesTrainer, plansIncludedInMembership, refreshConfig } = useAppConfig();
   const navigate = useNavigate();
 
   const [form, setForm] = useState({
@@ -70,26 +65,62 @@ export default function SignupPage() {
     username: "",
     password: "",
     password_confirm: "",
-    trainer_id: "",
   });
   const [isUsernameTouched, setIsUsernameTouched] = useState(false);
   const [error, setError] = useState(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [policyCheck, setPolicyCheck] = useState("loading");
+  const [trainerId, setTrainerId] = useState("");
   const [trainers, setTrainers] = useState(null);
   const [trainerListError, setTrainerListError] = useState(false);
   const [trainerLoadAttempt, setTrainerLoadAttempt] = useState(0);
 
   useEffect(() => {
-    if (!isLoaded || !isSelfSignup || isAuthenticated) return;
+    if (isLoading || isAuthenticated) return;
+    let active = true;
+    function refreshPolicy() {
+      refreshConfig().then(() => {
+        if (active) setPolicyCheck("ready");
+      }).catch(() => {
+        if (active) setPolicyCheck((current) => current === "loading" ? "failed" : current);
+      });
+    }
+    refreshPolicy();
+    window.addEventListener("focus", refreshPolicy);
+    return () => {
+      active = false;
+      window.removeEventListener("focus", refreshPolicy);
+    };
+  }, [isLoading, isAuthenticated, refreshConfig]);
+
+  useEffect(() => {
+    if (memberChoosesTrainer || !trainerId) return;
+    setTrainerId("");
+    setError(TRAINER_CHOICE_CLOSED);
+  }, [memberChoosesTrainer, trainerId]);
+
+  useEffect(() => {
+    if (policyCheck === "loading" || !isSelfSignup || isAuthenticated) return;
+    if (!memberChoosesTrainer) {
+      setTrainers(null);
+      setTrainerListError(false);
+      return;
+    }
+
     const controller = new AbortController();
-    listSignupTrainers(controller.signal).then(setTrainers).catch(() => {
-      if (!controller.signal.aborted) {
-        setTrainers([]);
-        setTrainerListError(true);
-      }
+    listSignupTrainers(controller.signal).then((activeTrainers) => {
+      if (controller.signal.aborted) return;
+      setTrainers(activeTrainers);
+      setTrainerId((current) => activeTrainers.some(({ id }) => String(id) === current) ? current : "");
+    }).catch((err) => {
+      if (controller.signal.aborted) return;
+      const status = err?.response?.status;
+      setTrainers([]);
+      setTrainerListError(true);
+      if (status === 403 || status === 404) refreshConfig().catch(() => {});
     });
     return () => controller.abort();
-  }, [isLoaded, isSelfSignup, isAuthenticated, trainerLoadAttempt]);
+  }, [policyCheck, isSelfSignup, memberChoosesTrainer, isAuthenticated, trainerLoadAttempt, refreshConfig]);
 
   function reloadTrainers() {
     setTrainers(null);
@@ -116,7 +147,7 @@ export default function SignupPage() {
 
   async function handleSubmit(e) {
     e.preventDefault();
-    if (trainers === null) return;
+    if (isSubmitting) return;
     setError(null);
     if (!form.first_name.trim() || !form.last_name.trim() || !form.national_id.trim()) {
       setError("نام، نام خانوادگی و کد ملی الزامی است.");
@@ -144,10 +175,25 @@ export default function SignupPage() {
       return;
     }
     setIsSubmitting(true);
+    const selectedTrainerId = memberChoosesTrainer ? trainerId : "";
+    if (selectedTrainerId) {
+      const policy = await refreshConfig().catch(() => null);
+      if (policy?.self_signup_enabled === false) {
+        navigate("/login", { replace: true, state: { signupClosed: true } });
+        return;
+      }
+      if (policy?.member_chooses_trainer === false) {
+        setTrainerId("");
+        setError(TRAINER_CHOICE_CLOSED);
+        setIsSubmitting(false);
+        return;
+      }
+    }
+
     const payload = {
       ...form,
       username: form.username.trim(),
-      trainer_id: form.trainer_id ? Number(form.trainer_id) : null,
+      trainer_id: selectedTrainerId ? Number(selectedTrainerId) : null,
     };
     try {
       await registerRequest(payload);
@@ -156,11 +202,17 @@ export default function SignupPage() {
       if (status === 429) {
         setError("ثبت‌نام‌های زیادی از این شبکه انجام شده — کمی بعد دوباره امتحان کنید.");
       } else if (status === 403) {
-        setError("ثبت‌نام در این باشگاه بسته است. برای ساخت حساب با باشگاه تماس بگیرید.");
+        refreshConfig().catch(() => {});
+        navigate("/login", { replace: true, state: { signupClosed: true } });
       } else if (err?.response?.data?.trainer_id) {
-        set("trainer_id", "");
-        reloadTrainers();
-        setError("مربی انتخاب‌شده دیگر در دسترس نیست. مربی دیگری انتخاب کنید یا انتخاب را به باشگاه بسپارید.");
+        setTrainerId("");
+        const policy = await refreshConfig().catch(() => null);
+        if (policy?.member_chooses_trainer === false) {
+          setError(TRAINER_CHOICE_CLOSED);
+        } else {
+          reloadTrainers();
+          setError("مربی انتخاب‌شده دیگر در دسترس نیست. مربی دیگری انتخاب کنید یا انتخاب را به باشگاه بسپارید.");
+        }
       } else if (err?.response?.data) {
         setError(formatApiError(err.response.data));
       } else {
@@ -174,30 +226,24 @@ export default function SignupPage() {
     // a failed sign-up: sending the form again would only be told the
     // username is taken.
     try {
-      await login(payload.username, payload.password);
+      const profile = await login(payload.username, payload.password);
+      window.scrollTo(0, 0);
+      navigate(getRoleHome(profile.role), { replace: true });
     } catch {
       setError("حساب شما ساخته شد، اما ورود خودکار انجام نشد. از صفحه ورود وارد شوید.");
       setIsSubmitting(false);
       return;
     }
-    // The button that got us here is at the bottom of a long form, and a
-    // route change keeps the scroll position, which would leave the
-    // welcome note at the top of the next page out of sight.
-    window.scrollTo(0, 0);
-    navigate("/my-body", { replace: true });
   }
 
-  // Not while submitting: signing up ends in a sign-in, and that moment
-  // belongs to handleSubmit's own navigation, not a bounce to the role's
-  // home page.
+  if (isLoading || (!isAuthenticated && policyCheck === "loading")) {
+    return <div className="page-loading">در حال بارگذاری…</div>;
+  }
   if (isAuthenticated && !isSubmitting) {
     return <Navigate to={getRoleHome(role)} replace />;
   }
-  if (!isLoaded) {
-    return <div className="page-loading">در حال بارگذاری…</div>;
-  }
-  if (!isSelfSignup) {
-    return <Navigate to="/login" replace />;
+  if (!isSelfSignup && !isSubmitting) {
+    return <Navigate to="/login" replace state={policyCheck === "ready" ? { signupClosed: true } : undefined} />;
   }
 
   return (
@@ -205,36 +251,39 @@ export default function SignupPage() {
       <form className="auth-form" onSubmit={handleSubmit} noValidate>
         <h1 className="form-title">ثبت‌نام</h1>
         <p className="form-subtitle">
-          حساب بسازید و اندازه‌های بدنتان را ثبت کنید تا مربی برنامه‌تان را بنویسد. برنامه بعد از پرداخت
-          باز می‌شود.
+          {plansIncludedInMembership
+            ? "برای دسترسی به برنامه‌های اختصاص‌یافته، عضویت خود را از طریق باشگاه فعال کنید."
+            : "دسترسی به هر برنامه به عضویت فعال و پرداخت هزینه همان برنامه نیاز دارد."}
+          {!memberChoosesTrainer && " باشگاه مربی شما را تعیین می‌کند."}
         </p>
 
-        <label className="field">
-          <span className="label">انتخاب مربی</span>
-          <select
-            className="select"
-            value={form.trainer_id}
-            onChange={(e) => set("trainer_id", e.target.value)}
-            disabled={trainers === null || isSubmitting}
-          >
-            <option value="">انتخاب مربی را به باشگاه می‌سپارم</option>
-            {trainers?.map((trainer) => (
-              <option key={trainer.id} value={trainer.id}>{trainerName(trainer)}</option>
-            ))}
-          </select>
-          {trainers === null && <span className="text-xs text-muted">در حال بارگذاری مربیان…</span>}
-          {!trainerListError && trainers?.length === 0 && (
-            <span className="text-xs text-muted">در حال حاضر مربی فعالی برای انتخاب وجود ندارد.</span>
-          )}
-          {!form.trainer_id && (
-            <span className="text-xs text-muted">اگر انتخاب را به باشگاه بسپارید، مربیان نام شما را برای پذیرش می‌بینند.</span>
-          )}
-        </label>
-        {trainerListError && (
-          <div>
-            <p className="error-text" role="alert">فهرست مربیان بارگذاری نشد.</p>
-            <button type="button" className="btn btn-ghost btn-sm" onClick={reloadTrainers}>تلاش دوباره</button>
-          </div>
+        {memberChoosesTrainer && (
+          <>
+            <label className="field">
+              <span className="label">انتخاب مربی</span>
+              <select
+                className="select"
+                value={trainerId}
+                onChange={(e) => setTrainerId(e.target.value)}
+                disabled={trainers === null || isSubmitting}
+              >
+                <option value="">انتخاب مربی را به باشگاه می‌سپارم</option>
+                {trainers?.map((trainer) => (
+                  <option key={trainer.id} value={trainer.id}>{trainerName(trainer)}</option>
+                ))}
+              </select>
+              {trainers === null && <span className="text-xs text-muted">در حال بارگذاری مربیان…</span>}
+              {!trainerListError && trainers?.length === 0 && (
+                <span className="text-xs text-muted">در حال حاضر مربی فعالی برای انتخاب وجود ندارد.</span>
+              )}
+            </label>
+            {trainerListError && (
+              <div>
+                <p className="error-text" role="alert">فهرست مربیان بارگذاری نشد.</p>
+                <button type="button" className="btn btn-ghost btn-sm" onClick={reloadTrainers}>تلاش دوباره</button>
+              </div>
+            )}
+          </>
         )}
 
         <div className="field-row">
@@ -364,7 +413,7 @@ export default function SignupPage() {
           </p>
         )}
 
-        <button className="btn btn-primary btn-block" type="submit" disabled={isSubmitting || trainers === null}>
+        <button className="btn btn-primary btn-block" type="submit" disabled={isSubmitting}>
           {isSubmitting ? "در حال ثبت‌نام…" : "ثبت‌نام"}
         </button>
 

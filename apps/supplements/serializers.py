@@ -1,6 +1,7 @@
 from rest_framework import serializers
 
-from apps.plan_assignments import AssignableMemberField
+from apps.plan_assignment_fees import ASSIGNMENT_FEE_FIELDS
+from apps.plan_assignments import AssignableMemberField, PlanAssignmentSerializer, StaffPlanAssignmentSerializer
 
 from .models import SupplementAssignment, SupplementItem, SupplementPlan
 
@@ -38,7 +39,7 @@ class SupplementPlanSerializer(serializers.ModelSerializer):
         read_only_fields = ["id", "created_by", "created_at", "updated_at"]
 
 
-class SupplementAssignmentListSerializer(serializers.ModelSerializer):
+class SupplementAssignmentListSerializer(StaffPlanAssignmentSerializer):
     """Staff-facing, flat counterpart to the member's nested view — same
     reasoning as WorkoutAssignmentListSerializer."""
 
@@ -51,7 +52,7 @@ class SupplementAssignmentListSerializer(serializers.ModelSerializer):
         model = SupplementAssignment
         fields = [
             "id", "plan", "plan_name", "user", "user_full_name", "user_username",
-            "assigned_by", "status", "assigned_at",
+            "assigned_by", "status", "assigned_at", "plan_retired", *ASSIGNMENT_FEE_FIELDS,
         ]
         read_only_fields = ["id", "plan", "user", "assigned_by", "assigned_at"]
 
@@ -59,7 +60,7 @@ class SupplementAssignmentListSerializer(serializers.ModelSerializer):
         return obj.user.get_full_name() or obj.user.username
 
 
-class SupplementAssignmentSerializer(serializers.ModelSerializer):
+class SupplementAssignmentSerializer(PlanAssignmentSerializer):
     """Used both to assign a protocol (POST {"user": <id>}) and to list a
     member's own via /api/my-supplement-plans/."""
 
@@ -69,5 +70,5 @@ class SupplementAssignmentSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = SupplementAssignment
-        fields = ["id", "plan_detail", "user", "assigned_by", "status", "assigned_at"]
+        fields = ["id", "plan_detail", "user", "assigned_by", "status", "assigned_at", *ASSIGNMENT_FEE_FIELDS]
         read_only_fields = ["id", "assigned_by", "assigned_at", "plan_detail"]

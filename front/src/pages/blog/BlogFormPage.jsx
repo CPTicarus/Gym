@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 
 import { createPost, getPost, updatePost } from "../../api/blog.js";
+import AuthenticatedImage from "../../components/common/AuthenticatedImage.jsx";
 import FilePicker from "../../components/common/FilePicker.jsx";
 import { POST_CATEGORIES } from "../../constants/blogOptions.js";
 
@@ -47,7 +48,7 @@ export default function BlogFormPage() {
         setSummary(data.summary ?? "");
         setCategory(data.category ?? "");
         setContent(data.content ?? "");
-        setCurrentCover(data.cover_image ?? null);
+        setCurrentCover({ src: data.cover_image, version: data.updated_at });
         setIsPublished(data.status === "published");
       } catch {
         if (!cancelled) setLoadError("بارگذاری بلاگ با مشکل مواجه شد.");
@@ -88,7 +89,7 @@ export default function BlogFormPage() {
       };
       if (isEditMode) {
         const updated = await updatePost(postId, payload);
-        setCurrentCover(updated.cover_image ?? null);
+        setCurrentCover({ src: updated.cover_image, version: updated.updated_at });
         setIsPublished(updated.status === "published");
         setCoverImage(null);
         setSaved(true);
@@ -177,9 +178,10 @@ export default function BlogFormPage() {
           <FilePicker file={coverImage} onChange={setCoverImage} accept="image/*" buttonLabel="انتخاب عکس" />
         </div>
 
-        {currentCover && !coverImage && (
-          <img
-            src={currentCover}
+        {currentCover?.src && !coverImage && (
+          <AuthenticatedImage
+            src={currentCover.src}
+            version={currentCover.version}
             alt=""
             className="mb-4 max-h-40 w-full rounded-lg border border-line object-cover"
           />

@@ -2,8 +2,10 @@ from rest_framework import status
 from rest_framework.exceptions import APIException
 from rest_framework.permissions import SAFE_METHODS, BasePermission
 
+from apps.branding.models import GymBranding
+
 from .models import User
-from .signup import self_signup_enabled
+from .signup import signup_policy
 
 
 def visible_members(user):
@@ -142,34 +144,47 @@ class CanManageUser(BasePermission):
 
 
 class SelfSignupOpen(BasePermission):
-    """The public sign-up door, open only in a gym that takes self sign-ups
-    (see apps/accounts/signup.py). Everywhere else the front desk makes
-    member accounts, and anyone who finds the endpoint gets a 403."""
+    """Allow public registration when enabled in the gym's policy."""
 
     message = "Self sign-up is closed: this gym creates member accounts at the front desk."
 
     def has_permission(self, request, view):
-        return self_signup_enabled()
+        return signup_policy().self_signup_enabled
 
 
-class PaymentRequired(APIException):
-    status_code = status.HTTP_402_PAYMENT_REQUIRED
-    default_detail = "Your plans unlock once your payment has been recorded."
-    default_code = "payment_required"
-
-
-class PlansUnlocked(BasePermission):
-    """Holds a member's plans back until they've paid, in a self sign-up
-    gym (User.plans_locked). Goes on every member endpoint that returns a
-    plan or acts on one.
-
-    Raises a 402 instead of returning False, which DRF would turn into a
-    403 like every other refusal. The app has to tell "you haven't paid"
-    apart from "you may not", because only the first gets the page that
-    says how to unlock them.
-    """
+class SignupTrainerChoiceOpen(BasePermission):
+    message = "Trainer selection is unavailable for public sign-up."
 
     def has_permission(self, request, view):
-        if request.user.is_authenticated and request.user.plans_locked:
-            raise PaymentRequired()
-        return True
+        policy = signup_policy()
+        return policy.self_signup_enabled and policy.member_chooses_trainer
+
+
+def member_access_locked(user):
+    """Whether membership policy limits this member to Settings and personal body tracking."""
+    return (
+        user.is_member
+        and not user.is_membership_active
+        and not GymBranding.current().allow_unpaid_feature_access
+    )
+
+
+class MembershipPaymentRequired(APIException):
+    status_code = status.HTTP_402_PAYMENT_REQUIRED
+    default_detail = "An active membership is required to use this feature."
+    default_code = "membership_payment_required"
+
+    def __init__(self):
+        super().__init__({"detail": self.default_detail, "code": self.default_code})
+
+
+class MemberAccessAllowed(BasePermission):
+    """Apply the gym's general membership gate alongside feature permissions."""
+
+    def has_permission(self, request, view):
+        user = request.user
+        if not (user and user.is_authenticated and user.is_active):
+            return False
+        if member_access_locked(user):
+            raise MembershipPaymentRequired()
+        return user.role in User.Role.values

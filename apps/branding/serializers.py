@@ -51,3 +51,19 @@ class ChatMediaSettingsSerializer(serializers.ModelSerializer):
         if self.initial_data.keys() - self.fields.keys():
             raise serializers.ValidationError("Unknown chat media setting.")
         return attrs
+
+
+class MembershipPolicySerializer(serializers.ModelSerializer):
+    class Meta:
+        model = GymBranding
+        fields = [
+            "self_signup_enabled",
+            "allow_unpaid_feature_access",
+            "plans_included_in_membership",
+            "member_chooses_trainer",
+        ]
+
+    def validate(self, attrs):
+        if self.initial_data.keys() - self.fields.keys():
+            raise serializers.ValidationError("Unknown membership policy setting.")
+        return attrs

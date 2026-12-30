@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 
 import { listMyDietPlans } from "../../api/diet.js";
 import AllowedFoodSection from "../../components/diet/AllowedFoodSection.jsx";
@@ -7,9 +7,16 @@ import { NutrientTotals } from "../../components/diet/NutrientSummary.jsx";
 import PrintButton from "../../components/common/PrintButton.jsx";
 import PrintHeader from "../../components/common/PrintHeader.jsx";
 import PlanHistoryList from "../../components/plans/PlanHistoryList.jsx";
+import {
+  AssignmentAccessDetails,
+  LockedAssignmentCard,
+  MemberPlanNotices,
+} from "../../components/plans/PlanAccessNotice.jsx";
 import { DIET_GOAL_LABELS } from "../../constants/planOptions.js";
 import { getTodayWeekday, WEEKDAY_LABELS } from "../../constants/weekdays.js";
+import useMemberPlanAssignments from "../../hooks/useMemberPlanAssignments.js";
 import { dayTotals } from "../../utils/nutrition.js";
+import { hasPlanContent } from "../../utils/planAccess.js";
 
 /** A weekly plan, today first: the other six days are one tap away (and
  * always on paper — see the print block in index.css). */
@@ -63,9 +70,10 @@ function WeeklyPlanView({ plan, today, isWeekVisible, onToggleWeek }) {
 }
 
 export default function MyDietPlansPage() {
-  const [assignments, setAssignments] = useState([]);
-  const [isLoading, setIsLoading] = useState(true);
-  const [error, setError] = useState(null);
+  const { assignments, isLoading, error, denial, refresh } = useMemberPlanAssignments(
+    listMyDietPlans,
+    "بارگذاری برنامه‌های غذایی با مشکل مواجه شد."
+  );
   // A diet plan is seven days, but on any given day six of them are noise —
   // the member opening this at breakfast wants today. The other six stay
   // mounted and are hidden in CSS rather than unrendered, so a printed plan
@@ -74,24 +82,6 @@ export default function MyDietPlansPage() {
   const [isWeekVisible, setIsWeekVisible] = useState(false);
 
   const today = getTodayWeekday();
-
-  useEffect(() => {
-    let cancelled = false;
-    async function load() {
-      try {
-        const data = await listMyDietPlans();
-        if (!cancelled) setAssignments(data.results ?? data);
-      } catch {
-        if (!cancelled) setError("بارگذاری برنامه‌های غذایی با مشکل مواجه شد.");
-      } finally {
-        if (!cancelled) setIsLoading(false);
-      }
-    }
-    load();
-    return () => {
-      cancelled = true;
-    };
-  }, []);
 
   const active = assignments.filter((a) => a.status === "active");
   const history = assignments.filter((a) => a.status !== "active");
@@ -105,14 +95,15 @@ export default function MyDietPlansPage() {
           <h1 className="page-title">برنامه غذایی من</h1>
           <p className="page-subtitle">برنامه‌های غذایی که مربی برای شما تنظیم کرده است.</p>
         </div>
-        <PrintButton />
+        {active.some(hasPlanContent) && <PrintButton />}
       </div>
 
       {error && <p className="error-text">{error}</p>}
+      <MemberPlanNotices assignments={assignments} denial={denial} onRefresh={refresh} />
 
       {isLoading ? (
         <p className="muted">در حال بارگذاری…</p>
-      ) : assignments.length === 0 ? (
+      ) : error || denial ? null : assignments.length === 0 ? (
         <div className="empty-state">
           <p>هنوز برنامه غذایی‌ای برای شما ثبت نشده.</p>
         </div>
@@ -124,8 +115,8 @@ export default function MyDietPlansPage() {
             </div>
           )}
           {active.map((a) => {
+            if (!hasPlanContent(a)) return <LockedAssignmentCard key={a.id} assignment={a} />;
             const plan = a.plan_detail;
-            if (!plan) return null;
             return (
               <div key={a.id} className="card plan-section">
                 <div className="plan-card-head">
@@ -135,6 +126,7 @@ export default function MyDietPlansPage() {
                   <p className="muted plan-section-hint">{DIET_GOAL_LABELS[plan.goal] ?? plan.goal}</p>
                 )}
                 {plan.description && <p className="plan-description">{plan.description}</p>}
+                <AssignmentAccessDetails assignment={a} />
 
                 {plan.kind === "allowed" ? (
                   <>

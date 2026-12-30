@@ -40,8 +40,8 @@ export async function deleteSupplementItem(planId, itemId) {
 
 /** Give a protocol to a member. The response's `previous_plan_archived`
  *  names whatever they were on before, since assigning replaces it. */
-export async function assignSupplementPlan(planId, userId) {
-  const { data } = await axiosClient.post(`/supplement-plans/${planId}/assign/`, { user: userId });
+export async function assignSupplementPlan(planId, userId, quote = {}) {
+  const { data } = await axiosClient.post(`/supplement-plans/${planId}/assign/`, { user: userId, ...quote });
   return data;
 }
 
@@ -60,8 +60,8 @@ export async function deleteSupplementAssignment(assignmentId) {
 }
 
 /** A member's own protocols. Usually empty — only a few members are on one. */
-export async function listMySupplementPlans(params = {}) {
-  const { data } = await axiosClient.get("/my-supplement-plans/", { params });
+export async function listMySupplementPlans(params = {}, signal) {
+  const { data } = await axiosClient.get("/my-supplement-plans/", { params, signal });
   return data;
 }
 

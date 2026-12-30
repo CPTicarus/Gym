@@ -18,8 +18,11 @@ export async function registerRequest(payload) {
   return data;
 }
 
+let profileCheck = 0;
+
 export async function fetchMe() {
-  const { data } = await axiosClient.get("/auth/me/");
+  // A refresh needs its own request even if an older profile read is still in flight.
+  const { data } = await axiosClient.get("/auth/me/", { params: { check: ++profileCheck } });
   return data;
 }
 
