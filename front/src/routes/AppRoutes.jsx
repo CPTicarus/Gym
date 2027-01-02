@@ -30,11 +30,9 @@ import SupplementListPage from "../pages/supplements/SupplementListPage.jsx";
 import UserDetailPage from "../pages/users/UserDetailPage.jsx";
 import ProtectedRoute from "./ProtectedRoute.jsx";
 
-// Index route ("/") sends each role to its own home instead of a fixed
-// path — staff land on the dashboard, members on their assigned plan.
 function RoleHome() {
-  const { role } = useAuth();
-  return <Navigate to={getRoleHome(role)} replace />;
+  const { user } = useAuth();
+  return <Navigate to={getRoleHome(user)} replace />;
 }
 
 export default function AppRoutes() {

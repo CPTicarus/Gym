@@ -5,7 +5,7 @@ and only override what actually differs (DEBUG, DATABASES, etc).
 from datetime import timedelta
 from pathlib import Path
 
-from decouple import Choices, Csv, config
+from decouple import Csv, config
 
 # gym_backend/settings/base.py -> up 3 levels = project root
 BASE_DIR = Path(__file__).resolve().parent.parent.parent
@@ -84,16 +84,6 @@ AUTH_PASSWORD_VALIDATORS = [
 # every other role goes through AUTH_PASSWORD_VALIDATORS above. A gym that
 # wants a longer member PIN raises this without touching code.
 MEMBER_PASSWORD_MIN_LENGTH = config("MEMBER_PASSWORD_MIN_LENGTH", default=4, cast=int)
-
-# How member accounts come into being. One workflow per gym, chosen when
-# it's set up -- apps/accounts/signup.py has everything that follows from it:
-#   staff  the front desk creates every member account, and public sign-up
-#          is closed. The default, and how this app has always worked.
-#   self   people sign themselves up from the login page and enter their
-#          measurements; a trainer then assigns them a plan, which they
-#          can't open until they've paid.
-# Anything else stops the app at startup rather than quietly picking one.
-MEMBER_SIGNUP = config("MEMBER_SIGNUP", default="staff", cast=Choices(["staff", "self"]))
 
 LANGUAGE_CODE = "en-us"
 TIME_ZONE = "UTC"

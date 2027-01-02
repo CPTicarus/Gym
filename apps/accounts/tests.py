@@ -292,13 +292,11 @@ SIGNUP = {
 }
 
 
-@override_settings(MEMBER_SIGNUP="staff")
 class StaffManagedGymTests(APITestCase):
     @classmethod
     def setUpTestData(cls):
         GymBranding.objects.create(pk=1, self_signup_enabled=False)
 
-    @override_settings(MEMBER_SIGNUP="self")
     def test_sign_up_is_closed(self):
         response = self.client.post("/api/auth/register/", SIGNUP, format="json")
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
@@ -331,7 +329,6 @@ class StaffManagedGymTests(APITestCase):
         self.assertEqual((me["is_membership_active"], me["plan_ready"]), (False, True))
 
 
-@override_settings(MEMBER_SIGNUP="staff")
 class SelfSignupTests(APITestCase):
     def setUp(self):
         cache.clear()  # the sign-up throttle counts in the cache

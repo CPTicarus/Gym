@@ -56,6 +56,7 @@ export const NAV_ITEMS = [
   { to: "/system-settings", label: "تنظیمات سیستم", Icon: SettingsIcon, roles: ["admin"] },
 ];
 
-export function getRoleHome(role) {
-  return role === "member" ? "/my-plans" : "/dashboard";
+export function getRoleHome(user, requestedLocation) {
+  if (user?.role === "member" && user.member_access_locked) return "/settings";
+  return requestedLocation ?? (user?.role === "member" ? "/my-plans" : "/dashboard");
 }

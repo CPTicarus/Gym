@@ -50,7 +50,7 @@ function todayIso() {
 }
 
 export default function SignupPage() {
-  const { login, isAuthenticated, isLoading, role } = useAuth();
+  const { login, isAuthenticated, isLoading, user } = useAuth();
   const { isSelfSignup, memberChoosesTrainer, plansIncludedInMembership, refreshConfig } = useAppConfig();
   const navigate = useNavigate();
 
@@ -228,7 +228,7 @@ export default function SignupPage() {
     try {
       const profile = await login(payload.username, payload.password);
       window.scrollTo(0, 0);
-      navigate(getRoleHome(profile.role), { replace: true });
+      navigate(getRoleHome(profile), { replace: true });
     } catch {
       setError("حساب شما ساخته شد، اما ورود خودکار انجام نشد. از صفحه ورود وارد شوید.");
       setIsSubmitting(false);
@@ -240,7 +240,7 @@ export default function SignupPage() {
     return <div className="page-loading">در حال بارگذاری…</div>;
   }
   if (isAuthenticated && !isSubmitting) {
-    return <Navigate to={getRoleHome(role)} replace />;
+    return <Navigate to={getRoleHome(user)} replace />;
   }
   if (!isSelfSignup && !isSubmitting) {
     return <Navigate to="/login" replace state={policyCheck === "ready" ? { signupClosed: true } : undefined} />;

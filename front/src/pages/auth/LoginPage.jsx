@@ -30,7 +30,7 @@ export default function LoginPage() {
 
   useEffect(() => {
     if (!user) return;
-    navigate(location.state?.from ?? getRoleHome(user.role), { replace: true });
+    navigate(getRoleHome(user, location.state?.from), { replace: true });
   }, [location.state, navigate, user]);
 
   async function handleSubmit(e) {

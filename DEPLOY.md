@@ -62,7 +62,7 @@ cd /opt/gym
 sha256sum -c SHA256SUMS
 docker load -i gym-1.1.0.tar.gz
 cp gym.env.example gym.env
-nano gym.env          # ALLOWED_HOSTS, MEMBER_SIGNUP and the three ADMIN_ lines
+nano gym.env          # ALLOWED_HOSTS and the three ADMIN_ lines
 docker compose up -d
 docker compose logs -f   # first start takes a few seconds: wait for "Starting services"
 ```
@@ -137,6 +137,42 @@ To go back, run `GYM_VERSION=1.0.0 docker compose up -d`. That's only safe
 if 1.1.0 didn't change the database; otherwise restore the backup you took
 first.
 
+### One-time signup and membership cutover
+
+For an existing gym upgrading from the environment-based signup policy, record
+the old signup mode from `gym.env` before upgrading. In the command below,
+use Python `True` if the old mode was explicitly set to `self`. Use `False`
+for `staff` or if the old setting was omitted. Fresh installs skip this step
+and allow signup by default.
+
+Check membership start and end dates before the upgrade. Members with missing,
+future or expired coverage lose access to their assigned plan content until
+their membership is active. Record dates and payments from the gym's records.
+Existing membership dates, trainer links and plan assignments carry forward.
+
+Use the following sequence instead of the normal update commands for this
+cutover. The one-off container migrates the existing volume without publishing
+web ports. Stop the regular container first so the two cannot use the volume
+at the same time.
+
+```bash
+docker exec gym backup
+docker load -i gym-1.1.0.tar.gz
+docker compose stop gym
+docker compose run --rm -d --no-deps --name gym-policy-cutover gym
+docker logs -f gym-policy-cutover
+# After "Starting services", press Ctrl+C to exit the log viewer.
+docker exec gym-policy-cutover healthcheck
+docker exec gym-policy-cutover manage shell -c 'from apps.branding.models import GymBranding; policy, _ = GymBranding.objects.update_or_create(pk=1, defaults={"self_signup_enabled": False}); print(policy.self_signup_enabled)'
+```
+
+Confirm the command prints the intended setting, then bring the gym back online.
+
+```bash
+docker stop gym-policy-cutover
+docker compose up -d
+```
+
 ## 5. Backups
 
 | | |
@@ -183,6 +219,25 @@ type detection and schedule `python manage.py purge_chat_media` every 15 minutes
 alongside your Django service. On Windows, Django can also use the `file.exe`
 bundled with Git for Windows.
 
+### Membership policy and manual payments
+
+Admins manage the four switches in **System Settings → Signup and member access**.
+Fresh installs enable public signup, unpaid feature access, plans included in
+membership, and trainer choice at signup. Changes take effect on subsequent
+requests. Admins and trainers can create members in either signup mode.
+
+With unpaid feature access off, members without active membership can sign
+in, manage their account, and use My Body. Other member sections show how
+to activate or renew membership at the front desk.
+
+Admin and accounting staff record monthly membership payments by extending
+the member's membership. When plans are billed separately, an admin or the
+member's trainer sets a quote on the assignment. After receiving the fee,
+admin or accounting staff record that payment on the assignment in the
+member's record. This unlocks that assignment while membership is active.
+Payment records carry forward when membership expires or the pricing policy
+changes. Existing unquoted assignments can be priced in place.
+
 ## Settings
 
 All in `gym.env`, all optional except as noted in step 2.
@@ -190,7 +245,6 @@ All in `gym.env`, all optional except as noted in step 2.
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `ALLOWED_HOSTS` | `*` | Domain(s)/IP the app answers on, comma-separated |
-| `MEMBER_SIGNUP` | `staff` | `staff`: the front desk makes accounts. `self`: sign-up page, plans locked until paid |
 | `ADMIN_USERNAME`, `ADMIN_NATIONAL_ID`, `ADMIN_PASSWORD` | | The first admin, made on start if the username doesn't exist |
 | `TLS_CERT`, `TLS_KEY` | `/certs/fullchain.pem`, `/certs/privkey.pem` | Certificate files. When present, https turns on |
 | `HTTPS` | on with a certificate | Say `true` when https ends at a proxy in front |

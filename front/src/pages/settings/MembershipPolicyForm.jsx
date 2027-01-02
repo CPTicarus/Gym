@@ -1,7 +1,10 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { fetchMembershipPolicy } from "../../api/config.js";
+import Modal from "../../components/common/Modal.jsx";
 import { useAppConfig } from "../../hooks/useAppConfig.js";
+
+const CONFIRMATION_DELAY_MS = 1000;
 
 const POLICY_FIELDS = [
   {
@@ -26,6 +29,35 @@ const POLICY_FIELDS = [
   },
 ];
 
+function PolicyChangeConfirmation({ change, onConfirm, onCancel }) {
+  const [canConfirm, setCanConfirm] = useState(false);
+
+  useEffect(() => {
+    const timeout = window.setTimeout(() => setCanConfirm(true), CONFIRMATION_DELAY_MS);
+    return () => window.clearTimeout(timeout);
+  }, []);
+
+  return (
+    <Modal title="تأیید تغییر تنظیمات عضویت" onClose={onCancel}>
+      <div className="notice">
+        <p className="notice-title">
+          {change.checked ? "فعال کردن" : "غیرفعال کردن"} «{change.label}»
+        </p>
+        <p>{change.description}</p>
+      </div>
+      <p className="text-sm text-muted">این تغییر پس از ذخیرهٔ تنظیمات اعمال می‌شود.</p>
+      <div className="form-actions">
+        <button type="button" className="btn btn-ghost" onClick={onCancel} autoFocus>لغو</button>
+        <button type="button" className="btn btn-primary" disabled={!canConfirm} onClick={() => {
+          if (canConfirm) onConfirm();
+        }}>
+          {canConfirm ? "تأیید تغییر" : "۱ ثانیه صبر کنید…"}
+        </button>
+      </div>
+    </Modal>
+  );
+}
+
 export default function MembershipPolicyForm() {
   const { saveMembershipPolicy } = useAppConfig();
   const [policy, setPolicy] = useState(null);
@@ -33,6 +65,8 @@ export default function MembershipPolicyForm() {
   const [loadAttempt, setLoadAttempt] = useState(0);
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState(null);
+  const [pendingChange, setPendingChange] = useState(null);
+  const lastSwitch = useRef(null);
   const hasChanges = Object.keys(changes).length > 0;
 
   useEffect(() => {
@@ -49,7 +83,16 @@ export default function MembershipPolicyForm() {
     return () => controller.abort();
   }, [loadAttempt]);
 
-  function edit(key, checked) {
+  useEffect(() => {
+    if (pendingChange === null && lastSwitch.current) {
+      lastSwitch.current.focus();
+      lastSwitch.current = null;
+    }
+  }, [pendingChange]);
+
+  function confirmChange() {
+    const { key, checked } = pendingChange;
+    setPendingChange(null);
     setFeedback(null);
     setChanges((current) => {
       const updated = { ...current, [key]: checked };
@@ -60,7 +103,7 @@ export default function MembershipPolicyForm() {
 
   async function submit(event) {
     event.preventDefault();
-    if (!hasChanges || saving) return;
+    if (!hasChanges || saving || pendingChange) return;
     setSaving(true);
     setFeedback(null);
     try {
@@ -91,7 +134,7 @@ export default function MembershipPolicyForm() {
         ) : <p className="muted" role="status">در حال دریافت تنظیمات عضویت…</p>
       ) : (
         <form onSubmit={submit}>
-          <fieldset disabled={saving} className="min-w-0">
+          <fieldset disabled={saving || pendingChange !== null} className="min-w-0">
             <div className="space-y-4">
               {POLICY_FIELDS.map(({ key, label, description }) => {
                 const descriptionId = "membership-policy-" + key;
@@ -103,7 +146,11 @@ export default function MembershipPolicyForm() {
                         role="switch"
                         name={key}
                         checked={changes[key] ?? policy[key]}
-                        onChange={(event) => edit(key, event.target.checked)}
+                        onChange={(event) => {
+                          lastSwitch.current = event.currentTarget;
+                          setPendingChange({ key, label, description, checked: event.currentTarget.checked });
+                        }}
+                        aria-haspopup="dialog"
                         aria-describedby={descriptionId}
                       />
                       <span>{label}</span>
@@ -131,6 +178,13 @@ export default function MembershipPolicyForm() {
             </div>
           </fieldset>
         </form>
+      )}
+      {pendingChange && (
+        <PolicyChangeConfirmation
+          change={pendingChange}
+          onConfirm={confirmChange}
+          onCancel={() => setPendingChange(null)}
+        />
       )}
     </section>
   );

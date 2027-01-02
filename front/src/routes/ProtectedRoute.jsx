@@ -17,7 +17,7 @@ export default function ProtectedRoute({ allowedRoles, requireMemberAccess = fal
   }
 
   if (allowedRoles && !allowedRoles.includes(role)) {
-    return <Navigate to={getRoleHome(role)} replace />;
+    return <Navigate to={getRoleHome(user)} replace />;
   }
 
   if (requireMemberAccess && user?.member_access_locked) {
